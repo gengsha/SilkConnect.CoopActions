@@ -35,9 +35,36 @@ internal static class CoopInputHelper
         return HeroBodyRef != null ? HeroBodyRef(hero) : hero.GetComponent<Rigidbody2D>();
     }
 
-    internal static bool IsUiBlocking()
+    internal static bool IsGameplayActive(HeroController? hero)
     {
-        if (!Application.isFocused) return true;
+        if (hero == null || !hero.isActiveAndEnabled) return false;
+        if (SilkConnectApi.Rescue?.IsLocalDown == true || SilkConnectApi.Rescue?.IsLocalSpectating == true)
+            return false;
+        var s = hero.cState;
+        if (s.dead || s.hazardDeath || s.hazardRespawning || s.transitioning) return false;
+        var gm = GameManager.UnsafeInstance;
+        if (gm == null || gm.GameState != GameState.PLAYING || gm.isPaused ||
+            gm.IsInSceneTransition || !gm.HasFinishedEnteringScene)
+            return false;
+        if (PlayerData.instance is not { health: > 0, atBench: false, isInventoryOpen: false })
+            return false;
+        if (GameCameras.SilentInstance is { IsInCinematic: true }) return false;
+        if (UIManager.instance?.uiState != UIState.PLAYING) return false;
+        return true;
+    }
+
+    internal static GameObject? ResolveAvatarBody(GameObject? container)
+    {
+        if (container == null) return null;
+        var prefab = container.transform.Find("Player Prefab");
+        return prefab != null ? prefab.gameObject : container;
+    }
+
+    internal static GameObject? GetRemotePlayerBody(ushort peerId) =>
+        ResolveAvatarBody(SilkConnectApi.Room?.GetRemotePlayerAvatar(peerId));
+
+    internal static bool IsMenuBlocking()
+    {
         var gm = GameManager.UnsafeInstance;
         if (gm == null || gm.isPaused || gm.IsInSceneTransition) return true;
         if (UIManager.instance is { uiState: not UIState.PLAYING }) return true;
@@ -45,6 +72,8 @@ internal static class CoopInputHelper
         if (selected != null && selected.GetComponent<InputField>() != null) return true;
         return false;
     }
+
+    internal static bool IsUiBlocking() => !Application.isFocused || IsMenuBlocking();
 
     internal static bool IsCoopHeld(CoopActionsSettings settings)
     {

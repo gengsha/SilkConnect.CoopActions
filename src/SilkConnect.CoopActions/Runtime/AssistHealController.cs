@@ -95,7 +95,7 @@ internal sealed class AssistHealController : IDisposable
     {
         var data = PlayerData.instance;
         bool canReceive = enabled && hero != null && data != null &&
-            SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
+            CoopInputHelper.IsGameplayActive(hero) &&
             !data.IsAnyCursed &&
             AidReceiptTracker.RecoveryAmount(data.health, data.CurrentMaxHealth) > 0;
 
@@ -207,7 +207,7 @@ internal sealed class AssistHealController : IDisposable
             self.network.IsActive && self.network.EffectiveRules.CoopAid &&
             self.sentCast == null && !self.isPairActionBusy() &&
             CoopInputHelper.IsCoopHeld(self.settings) &&
-            SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
+            CoopInputHelper.IsGameplayActive(hero) &&
             PlayerData.instance is { disableSilkAbilities: false, IsAnyCursed: false } data &&
             !hero.cState.isMaggoted &&
             data.silk >= SilkSpool.BindCost &&
@@ -344,7 +344,7 @@ internal sealed class AssistHealController : IDisposable
         var room = SilkConnectApi.Room;
         if (hero == null || data == null || room == null || !localCanBeAided) return false;
         if (!AidReceiptTracker.IsFresh(room.CurrentScene, req.Scene, localAidToken, req.AidToken)) return false;
-        if (SilkConnectApi.Players?.IsLocalGameplayActionable() != true || data.IsAnyCursed) return false;
+        if (!CoopInputHelper.IsGameplayActive(hero) || data.IsAnyCursed) return false;
         var senderAvatar = room.GetRemotePlayerAvatar(req.SenderId);
         if (senderAvatar == null) return false;
         if (((Vector2)(senderAvatar.transform.position - hero.transform.position)).sqrMagnitude >

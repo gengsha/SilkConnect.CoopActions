@@ -5,6 +5,7 @@
 // Ported and adapted from JadeWithinInk/SSMP (commit 24335cf, LGPL-2.1-or-later):
 // SSMP/Game/Client/NeedolinDuet.cs — Copyright (c) JadeWithinInk & SSMP contributors.
 
+using System;
 using System.Collections.Generic;
 using SilkConnect.Api;
 using SilkConnect.CoopActions.Visuals;
@@ -15,13 +16,19 @@ namespace SilkConnect.CoopActions.Runtime;
 internal sealed class NeedolinDuetController
 {
     private readonly CoopActionsNetwork network;
+    private readonly Action<string> log;
     private readonly DuetSilkVisual visual = new();
     private readonly List<Vector3> performers = new(8);
     private readonly List<(Vector3 A, Vector3 B)> links = new(8);
+    private bool wasActive;
 
     internal bool LocalPerforming { get; private set; }
 
-    internal NeedolinDuetController(CoopActionsNetwork network) => this.network = network;
+    internal NeedolinDuetController(CoopActionsNetwork network, Action<string> log)
+    {
+        this.network = network;
+        this.log = log;
+    }
 
     internal void Tick(HeroController hero, IReadOnlyList<SilkPeerSnapshot> peers, bool enabled, float now)
     {
@@ -53,6 +60,7 @@ internal sealed class NeedolinDuetController
 
         if (performers.Count < 2)
         {
+            wasActive = false;
             visual.Clear();
             return;
         }
@@ -73,12 +81,22 @@ internal sealed class NeedolinDuetController
                 links.Add((performers[nearest], end));
         }
 
+        if (links.Count > 0 && !wasActive)
+        {
+            wasActive = true;
+            log($"[coop-actions] duet.active links={links.Count} performers={performers.Count}");
+        }
+        else if (links.Count == 0)
+        {
+            wasActive = false;
+        }
         visual.DrawLinks(links);
     }
 
     internal void Clear()
     {
         LocalPerforming = false;
+        wasActive = false;
         visual.Clear();
     }
 }

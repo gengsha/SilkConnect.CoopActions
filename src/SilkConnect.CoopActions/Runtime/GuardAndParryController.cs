@@ -179,8 +179,7 @@ internal sealed class GuardAndParryController : IDisposable
 
     private bool IsGuardReady() =>
         network.IsActive && network.EffectiveRules.CoopGuard &&
-        SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
-        SilkConnectApi.Rescue?.IsLocalDown != true;
+        CoopInputHelper.IsGameplayActive(HeroController.UnsafeInstance);
 
     private void OnLocalMeleeClash(DamageHero attack)
     {
@@ -261,7 +260,7 @@ internal sealed class GuardAndParryController : IDisposable
         var hero = HeroController.UnsafeInstance;
         if (room == null || hero == null || !network.IsPeerInteractive(peerId)) return false;
         if (SilkConnectApi.Rescue?.IsPeerDown(peerId) == true) return false;
-        var avatar = room.GetRemotePlayerAvatar(peerId);
+        var avatar = CoopInputHelper.GetRemotePlayerBody(peerId);
         if (avatar == null) return false;
         partner = avatar;
 
@@ -317,7 +316,7 @@ internal sealed class GuardAndParryController : IDisposable
 
             case CoopGuardKind.Blocked:
                 if (guards.ReceiveReply(offer, CoopGuardKind.Blocked, now) &&
-                    SilkConnectApi.Room?.GetRemotePlayerAvatar(offer.PeerId) is { } blockedPartner)
+                    CoopInputHelper.GetRemotePlayerBody(offer.PeerId) is { } blockedPartner)
                 {
                     SpendLinkedGuardSilkIfActive(offer);
                     TriggerGuardImpact(GetOrCreateGivenView(offer.PeerId), offer, blockedPartner, (CollisionSide)msg.HitSide);
@@ -410,8 +409,8 @@ internal sealed class GuardAndParryController : IDisposable
         bool isSecond = reward.SecondPeer == localId;
         float now = Time.unscaledTime;
 
-        GameObject? firstActor = isFirst ? hero.gameObject : room.GetRemotePlayerAvatar(reward.FirstPeer);
-        GameObject? secondActor = isSecond ? hero.gameObject : room.GetRemotePlayerAvatar(reward.SecondPeer);
+        GameObject? firstActor = isFirst ? hero.gameObject : CoopInputHelper.GetRemotePlayerBody(reward.FirstPeer);
+        GameObject? secondActor = isSecond ? hero.gameObject : CoopInputHelper.GetRemotePlayerBody(reward.SecondPeer);
         if (firstActor != null && secondActor != null)
         {
             parryFlashes.Add(new PerfectParryVisual(

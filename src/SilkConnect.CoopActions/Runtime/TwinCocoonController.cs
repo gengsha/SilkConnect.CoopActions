@@ -110,8 +110,7 @@ internal sealed class TwinCocoonController : IDisposable
 
     private bool IsTwinReady() =>
         network.IsActive && network.EffectiveRules.CoopSilkCombos &&
-        SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
-        SilkConnectApi.Rescue?.IsLocalDown != true;
+        CoopInputHelper.IsGameplayActive(HeroController.UnsafeInstance);
 
     internal void Tick(HeroController hero, bool enabled, float now)
     {
@@ -337,6 +336,8 @@ internal sealed class TwinCocoonController : IDisposable
         {
             if (existingIdx >= 0)
             {
+                if (snap.BrokenSide != 0 && effects[existingIdx].Snapshot.BrokenSide == 0)
+                    log($"[coop-actions] twin-cocoon.shieldBroken token={snap.Token} brokenSide={snap.BrokenSide}");
                 effects[existingIdx].Snapshot = snap;
             }
             else

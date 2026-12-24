@@ -165,7 +165,9 @@ internal sealed partial class SilkComboController
             Direction = primary.transform.position.x >= originX ? 0f : 180f,
             SilkGeneration = HitSilkGeneration.None
         };
-        return combat.TryApplyCoopDamage(part, hit, contributorId, out int applied) && (applied > 0 || primary.isDead);
+        bool ok = combat.TryApplyCoopDamage(part, hit, contributorId, out int applied) && (applied > 0 || primary.isDead);
+        if (ok) log($"[coop-actions] combo.hit enemy={primary.name} damage={applied} contributor={contributorId} hp={primary.hp}");
+        return ok;
     }
 
     private bool PierceReachable(Vector2 origin, Vector2 path, Vector2 point)

@@ -246,7 +246,7 @@ internal sealed class CrossSilkController : IDisposable
         TickSnareTrapsAndImpacts(enabled, hero);
 
         bool busy = session.PeerId.HasValue;
-        bool playing = SilkConnectApi.Players?.IsLocalGameplayActionable() == true;
+        bool playing = CoopInputHelper.IsGameplayActive(hero);
         bool alive = !hero.cState.dead && PlayerData.instance is { health: > 0 } &&
             SilkConnectApi.Rescue?.IsLocalDown != true;
 
@@ -257,7 +257,8 @@ internal sealed class CrossSilkController : IDisposable
             return;
         }
 
-        bool acceptsInput = playing && !CoopInputHelper.IsUiBlocking() && !hero.IsInputBlocked();
+        bool acceptsInput = playing && SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
+            !CoopInputHelper.IsUiBlocking() && !hero.IsInputBlocked();
         if (busy && session.CutPressed(acceptsInput, CoopInputHelper.IsCoopHeld(settings), CoopInputHelper.WasCoopPressed(settings)))
         {
             StopLink("manual");

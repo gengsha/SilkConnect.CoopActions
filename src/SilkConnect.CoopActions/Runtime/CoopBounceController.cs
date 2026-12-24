@@ -80,7 +80,7 @@ internal sealed class CoopBounceController
                 ushort peerId = peers[i].PlayerId;
                 if (!network.TryGetPeerState(peerId, now, out var state)) continue;
                 if (state.Pulse.Brace == BraceStance.None || state.Pulse.BraceToken == 0) continue;
-                var avatar = room.GetRemotePlayerAvatar(peerId);
+                var avatar = CoopInputHelper.GetRemotePlayerBody(peerId);
                 if (avatar != null) RenderBrace(avatar, state.Pulse.Brace == BraceStance.Air, now);
             }
         }
@@ -173,7 +173,7 @@ internal sealed class CoopBounceController
                 ushort peerId = peers[i].PlayerId;
                 if (!network.TryGetPeerState(peerId, now, out var state)) continue;
                 if (state.Pulse.Brace == BraceStance.None || state.Pulse.BraceToken == 0) continue;
-                var avatar = room.GetRemotePlayerAvatar(peerId);
+                var avatar = CoopInputHelper.GetRemotePlayerBody(peerId);
                 if (avatar == null || !TryGetBraceRegion(hero, avatar, out var bracePos, out var braceSize)) continue;
 
                 var braceBounds = new Bounds(bracePos, new Vector3(braceSize.x + 0.55f, braceSize.y + 0.55f, 4f));
@@ -219,7 +219,7 @@ internal sealed class CoopBounceController
         }
         else
         {
-            support = room.GetRemotePlayerAvatar(msg.SupportId);
+            support = CoopInputHelper.GetRemotePlayerBody(msg.SupportId);
         }
 
         if (support == null || !support.activeInHierarchy) return;

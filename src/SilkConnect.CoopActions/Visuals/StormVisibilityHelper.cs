@@ -12,6 +12,7 @@ namespace SilkConnect.CoopActions.Visuals;
 internal sealed class StormVisibilityHelper
 {
     private const string BallPath = "Special Attacks/Sphere Ball/Ball";
+    private static bool IsStormClip(string? clip) => clip is "AirSphere Attack" or "AirSphere Refresh";
     private readonly List<(tk2dBaseSprite Sprite, Color Color)> balls = new(2);
     private readonly List<(SpriteRenderer Sprite, Color Color)> rings = new(4);
     private readonly List<Renderer> hidden = new(4);
@@ -50,7 +51,7 @@ internal sealed class StormVisibilityHelper
         float delay = pose.ClashAge < 0f ? 0f : 7f / 60f;
         float fade = Mathf.SmoothStep(0f, 1f, pose.Age / 0.15f) *
             (1f - Mathf.SmoothStep(0f, 1f, (pose.CloseAge - delay) / 0.25f));
-        if (fade <= 0f || casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name != "AirSphere Attack")
+        if (fade <= 0f || !IsStormClip(casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name))
         {
             bool ended = registered;
             Clear();
@@ -75,7 +76,7 @@ internal sealed class StormVisibilityHelper
         float fade = 0.54f * Mathf.SmoothStep(0f, 1f, (pose.Frame - 24f) / 38f);
         if (pose.Age >= 0f) fade += 0.43f * Mathf.SmoothStep(0f, 1f, (pose.Age + 3f) / 22f);
         if (fade <= 0f || casterObj == null ||
-            casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name != "AirSphere Attack")
+            !IsStormClip(casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name))
         {
             Clear();
             return;
@@ -90,7 +91,7 @@ internal sealed class StormVisibilityHelper
     {
         if (failed || closing) return;
         Restore();
-        if (casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name != "AirSphere Attack")
+        if (!IsStormClip(casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name))
         {
             Clear();
             closing = true;
@@ -110,7 +111,7 @@ internal sealed class StormVisibilityHelper
         Restore();
         float windAge = age - pause;
         bool storm = windAge < 0.70f &&
-            casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name == "AirSphere Attack";
+            IsStormClip(casterObj.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name);
         first = storm ? casterObj.transform.Find(BallPath) : null;
         caster = storm ? casterObj.GetComponent<Renderer>() : null;
         opacity = 1f - 0.83f * Mathf.SmoothStep(0f, 1f, age / 0.097f) *

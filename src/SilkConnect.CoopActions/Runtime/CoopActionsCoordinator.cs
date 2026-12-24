@@ -38,9 +38,9 @@ internal sealed class CoopActionsCoordinator : IDisposable
         this.settings = settings;
         this.log = log;
 
-        clash = new FriendlyClashController(network);
-        duet = new NeedolinDuetController(network);
-        cocoonCrawl = new CocoonCrawlController(network);
+        clash = new FriendlyClashController(network, log);
+        duet = new NeedolinDuetController(network, log);
+        cocoonCrawl = new CocoonCrawlController(network, log);
         tetherCarry = new TetherAndCarryController(network, settings, () => pulseDirty = true, log);
         aid = new AssistHealController(network, settings, () => tetherCarry.IsBusy, log);
         bounce = new CoopBounceController(network, settings, log);
@@ -184,8 +184,8 @@ internal sealed class CoopActionsCoordinator : IDisposable
         var hero = HeroController.UnsafeInstance;
         if (room == null || hero == null || !room.TryGetLocalPlayerId(out ushort localId)) return false;
 
-        GameObject? resolvedA = a == localId ? hero.gameObject : room.GetRemotePlayerAvatar(a);
-        GameObject? resolvedB = b == localId ? hero.gameObject : room.GetRemotePlayerAvatar(b);
+        GameObject? resolvedA = a == localId ? hero.gameObject : CoopInputHelper.GetRemotePlayerBody(a);
+        GameObject? resolvedB = b == localId ? hero.gameObject : CoopInputHelper.GetRemotePlayerBody(b);
         if (resolvedA == null || resolvedB == null) return false;
         objA = resolvedA;
         objB = resolvedB;

@@ -135,7 +135,7 @@ internal sealed class TetherAndCarryController
         // 2. Step active Carry Riding position follow.
         if (carry.Mode == CarryMode.Riding && carryHero == hero && carry.Peer is { } carrierId)
         {
-            var carrierObj = SilkConnectApi.Room?.GetRemotePlayerAvatar(carrierId);
+            var carrierObj = CoopInputHelper.GetRemotePlayerBody(carrierId);
             var rb = CoopInputHelper.GetHeroBody(hero);
             if (!carryEnabled || carrierObj == null || rb == null)
             {
@@ -336,7 +336,7 @@ internal sealed class TetherAndCarryController
         var room = SilkConnectApi.Room;
         if (room == null || !network.IsPeerInteractive(peerId) || SilkConnectApi.Rescue?.IsPeerDown(peerId) == true)
             return false;
-        var obj = room.GetRemotePlayerAvatar(peerId);
+        var obj = CoopInputHelper.GetRemotePlayerBody(peerId);
         if (obj == null) return false;
         avatar = obj;
         if (network.TryGetPeerState(peerId, now, out var state, TetherSessionState.LeaseSeconds))
@@ -612,7 +612,7 @@ internal sealed class TetherAndCarryController
         var room = SilkConnectApi.Room;
         if (room == null || !network.TryGetPeerState(peerId, now, out var state, 1.0f)) return false;
         if (SilkConnectApi.Rescue?.IsPeerDown(peerId) == true) return false;
-        var obj = room.GetRemotePlayerAvatar(peerId);
+        var obj = CoopInputHelper.GetRemotePlayerBody(peerId);
         if (obj == null) return false;
         body = obj;
         signal = state.Pulse.Carry;
@@ -707,7 +707,7 @@ internal sealed class TetherAndCarryController
     private void DrawVisuals(HeroController hero, bool tetherEnabled, bool carryEnabled)
     {
         var room = SilkConnectApi.Room;
-        if (tetherEnabled && tether.Peer is { } tetherPeer && room?.GetRemotePlayerAvatar(tetherPeer) is { } peerObj)
+        if (tetherEnabled && tether.Peer is { } tetherPeer && CoopInputHelper.GetRemotePlayerBody(tetherPeer) is { } peerObj)
         {
             bool isAnchor = tether.Mode is TetherMode.Offer or TetherMode.Anchor;
             GameObject anchor = isAnchor ? hero.gameObject : peerObj;
@@ -723,7 +723,7 @@ internal sealed class TetherAndCarryController
             tetherVisual.Clear();
         }
 
-        if (carryEnabled && carry.Linked && carry.Peer is { } carryPeer && room?.GetRemotePlayerAvatar(carryPeer) is { } other)
+        if (carryEnabled && carry.Linked && carry.Peer is { } carryPeer && CoopInputHelper.GetRemotePlayerBody(carryPeer) is { } other)
         {
             if (carry.Mode == CarryMode.Carrying) carryVisual.DrawCarrying(hero.gameObject, other);
             else if (carry.Mode == CarryMode.Riding) carryVisual.DrawCarrying(other, hero.gameObject);

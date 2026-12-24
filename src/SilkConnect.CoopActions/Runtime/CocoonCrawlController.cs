@@ -5,6 +5,7 @@
 // Ported and adapted from JadeWithinInk/SSMP (commit 24335cf, LGPL-2.1-or-later):
 // SSMP/Game/Client/Save/CocoonCrawl.cs & RebirthView.cs — Copyright (c) JadeWithinInk & SSMP contributors.
 
+using System;
 using System.Collections.Generic;
 using SilkConnect.Api;
 using SilkConnect.CoopActions.Visuals;
@@ -15,6 +16,7 @@ namespace SilkConnect.CoopActions.Runtime;
 internal sealed class CocoonCrawlController
 {
     private readonly CoopActionsNetwork network;
+    private readonly Action<string> log;
     private readonly RebirthEffectPlayer rebirth = new();
     private readonly Dictionary<ushort, (float HopUntil, float WiggleUntil)> nudges = new();
 
@@ -23,10 +25,12 @@ internal sealed class CocoonCrawlController
     private float desiredX;
     private float nextProposalAt;
     private float lastNudgeSentAt;
+    private float lastCrawlLogAt = float.NegativeInfinity;
 
-    internal CocoonCrawlController(CoopActionsNetwork network)
+    internal CocoonCrawlController(CoopActionsNetwork network, Action<string> log)
     {
         this.network = network;
+        this.log = log;
         network.CocoonNudgeReceived += OnRemoteCocoonNudge;
         if (SilkConnectApi.Rescue != null)
             SilkConnectApi.Rescue.Revived += OnRescueRevived;
@@ -51,7 +55,7 @@ internal sealed class CocoonCrawlController
             return;
         }
 
-        bool localCrawling = rescue.IsLocalDown && !rescue.IsLocalSpectating && !CoopInputHelper.IsUiBlocking();
+        bool localCrawling = rescue.IsLocalDown && !rescue.IsLocalSpectating && !CoopInputHelper.IsMenuBlocking();
         if (!localCrawling)
         {
             wasDown = false;
@@ -75,6 +79,11 @@ internal sealed class CocoonCrawlController
                     if (rescue.TryProposeLocalCocoonMove(new Vector2(desiredX, pos.y)))
                     {
                         nextProposalAt = now + CocoonCrawlRules.ProposalIntervalSeconds;
+                        if (now - lastCrawlLogAt >= 0.4f)
+                        {
+                            lastCrawlLogAt = now;
+                            log($"[coop-actions] cocoon.crawl fromX={pos.x:F2} toX={desiredX:F2}");
+                        }
                     }
                     else
                     {
@@ -95,12 +104,14 @@ internal sealed class CocoonCrawlController
                 RecordNudge(localId, CocoonNudgeKind.Hop, now);
                 network.SendCocoonNudge(new CoopCocoonNudgeMessage(localId, CocoonNudgeKind.Hop));
                 CoopInputHelper.SpawnSmallSilkBurst(pos);
+                log($"[coop-actions] cocoon.nudge player={localId} kind=Hop");
             }
             else if (CoopInputHelper.IsAttackPressed() && now - lastNudgeSentAt >= 0.25f)
             {
                 lastNudgeSentAt = now;
                 RecordNudge(localId, CocoonNudgeKind.Wiggle, now);
                 network.SendCocoonNudge(new CoopCocoonNudgeMessage(localId, CocoonNudgeKind.Wiggle));
+                log($"[coop-actions] cocoon.nudge player={localId} kind=Wiggle");
             }
         }
 
@@ -120,6 +131,7 @@ internal sealed class CocoonCrawlController
     {
         if (!network.EffectiveRules.CoopCocoonCrawl) return;
         RecordNudge(msg.PlayerId, msg.Kind, Time.unscaledTime);
+        log($"[coop-actions] cocoon.remoteNudge player={msg.PlayerId} kind={msg.Kind}");
         if (msg.Kind == CocoonNudgeKind.Hop &&
             SilkConnectApi.Rescue != null &&
             SilkConnectApi.Rescue.TryGetCocoonPosition(msg.PlayerId, out var pos))
@@ -164,9 +176,10 @@ internal sealed class CocoonCrawlController
         if (!network.IsActive || !network.EffectiveRules.CoopCocoonCrawl) return;
         GameObject? actor = ev.IsLocal
             ? HeroController.UnsafeInstance?.gameObject
-            : SilkConnectApi.Room?.GetRemotePlayerAvatar(ev.PlayerId);
+            : CoopInputHelper.GetRemotePlayerBody(ev.PlayerId);
         rebirth.Spawn(actor, new Vector3(ev.X, ev.Y, 0f));
         CoopInputHelper.SpawnSmallSilkBurst(new Vector3(ev.X, ev.Y, 0f));
+        log($"[coop-actions] cocoon.rebirth player={ev.PlayerId} local={ev.IsLocal} pos=({ev.X:F2},{ev.Y:F2})");
     }
 
     internal void Clear()

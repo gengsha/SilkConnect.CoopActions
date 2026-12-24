@@ -77,17 +77,24 @@ internal sealed partial class SilkComboController
         }
     }
 
-    private readonly struct LocalPaleBlade
+    private sealed class LocalPaleBlade
     {
         internal readonly DamageEnemies Blade;
         internal readonly Rigidbody2D Body;
         internal readonly uint Serial;
         internal readonly byte Index;
         internal readonly float Until;
+        internal Vector2 LastPos;
+        internal Vector2 LastFlightDir;
 
         internal LocalPaleBlade(DamageEnemies blade, Rigidbody2D body, uint serial, byte index, float until)
         {
-            Blade = blade; Body = body; Serial = serial; Index = index; Until = until;
+            Blade = blade;
+            Body = body;
+            Serial = serial;
+            Index = index;
+            Until = until;
+            LastPos = body.position;
         }
     }
 
@@ -102,6 +109,7 @@ internal sealed partial class SilkComboController
     private float heldStanceFps;
     private CoopStormGuardReportMessage? earlyStitchReport;
     private DamageHero? currentParryAttack;
+    private bool drivingStormGuardParry;
 
     // Rune Surge & Pale Nails state
     private readonly List<LocalRuneCast> localRuneCasts = new(4);
@@ -109,14 +117,33 @@ internal sealed partial class SilkComboController
 
     // ======================= Harmony Observers =======================
 
-    private static void BeforeHeroCheckParry(DamageHero? __0)
+    private static void BeforeHeroCheckParry(DamageHero? __0, out DamageHero? __state)
     {
-        if (active is { } self) self.currentParryAttack = __0;
+        __state = null;
+        if (active is { } self)
+        {
+            __state = self.currentParryAttack;
+            self.currentParryAttack = __0;
+        }
     }
 
-    private static void AfterHeroCheckParry()
+    private static void AfterHeroCheckParry(DamageHero? __state)
     {
-        if (active is { } self) self.currentParryAttack = null;
+        if (active is { } self) self.currentParryAttack = __state;
+    }
+
+    private static void BeforeHeroTakeDamageForParry(HeroController __instance, GameObject? __0, HazardType __3, out DamageHero? __state)
+    {
+        __state = null;
+        if (active is not { } self) return;
+        __state = self.currentParryAttack;
+        if (__instance == HeroController.UnsafeInstance && __3 == HazardType.ENEMY && __0 != null)
+            self.currentParryAttack = __0.GetComponent<DamageHero>();
+    }
+
+    private static void AfterHeroTakeDamageForParry(DamageHero? __state)
+    {
+        if (active is { } self) self.currentParryAttack = __state;
     }
 
     private static void AfterDamageEnemiesEnable(DamageEnemies __instance)
@@ -129,12 +156,13 @@ internal sealed partial class SilkComboController
         self.RecordLocalRuneBlast(__instance);
     }
 
-    private static void AfterHealthManagerHitForNails(HealthManager __instance, HitInstance __0)
+    private static void BeforeHealthManagerHitForNails(HealthManager __instance, HitInstance __0)
     {
         if (active is not { } self || __instance == null || self.localPaleBlades.Count == 0) return;
-        if (__0.Source == null || !__0.IsHeroDamage) return;
-        if (!__0.Source.TryGetComponent<DamageEnemies>(out var dmg)) return;
-        self.OnLocalPaleNailHitEnemy(dmg, __instance);
+        if (__0.Source == null) return;
+        var dmg = __0.Source.GetComponent<DamageEnemies>() ?? __0.Source.GetComponentInChildren<DamageEnemies>();
+        if (dmg == null) return;
+        self.OnLocalPaleNailHitEnemy(dmg, __instance, __0);
     }
 
     // ======================= Storm Guard (风暴共御) =======================
@@ -220,10 +248,19 @@ internal sealed partial class SilkComboController
 
     private void OnCrossStitchParried()
     {
+        if (drivingStormGuardParry) return;
         var hero = HeroController.UnsafeInstance;
         var room = SilkConnectApi.Room;
         if (hero == null || room == null || !room.TryGetLocalPlayerId(out ushort localId)) return;
         if (stitchSerial == 0 || !IsComboReady() || Time.time - stitchStarted >= StormGuardRules.Window) return;
+
+        for (int i = 0; i < effects.Count; i++)
+        {
+            var existing = effects[i];
+            if (existing.Guard != null && existing.Show.SecondPeer == localId &&
+                existing.Show.SecondCast == stitchSerial && existing.Show.Phase == ComboPhase.Burst)
+                return;
+        }
 
         var source = currentParryAttack;
         var enemy = EnemySceneHelper.ResolveMeleeEnemy(source);
@@ -291,11 +328,10 @@ internal sealed partial class SilkComboController
                 !TryGetActor(show.SecondPeer, out var partner) || !IsGuardConnected(show, hero.gameObject, partner))
                 continue;
 
-            if (hit.damageDealt != amount || !EnemySceneHelper.CanHurtHero(hero) ||
-                EnemySceneHelper.ReadEnemyHit(hero, source, hit).Avoided)
-                return false;
             var enemy = EnemySceneHelper.ResolveMeleeEnemy(hit);
-            if (enemy == null) return false;
+            if (hit.damageDealt != amount || !EnemySceneHelper.CanHurtHero(hero) ||
+                EnemySceneHelper.ReadEnemyHit(hero, source, hit).Avoided || enemy == null)
+                return false;
 
             var point = (Vector2)EnemySceneHelper.SilkHand(hero.gameObject);
             if (source.TryGetComponent<Collider2D>(out var blade)) point = blade.ClosestPoint(point);
@@ -417,6 +453,7 @@ internal sealed partial class SilkComboController
             BroadcastCombo(result.WithPhase(ComboPhase.Burst,
                 a: ToNum(EnemySceneHelper.SilkHand(windObj)),
                 b: ToNum(EnemySceneHelper.SilkHand(stitchObj))), pair);
+            log($"[coop-actions] storm-guard.counter token={show.Token} defender={show.SecondPeer} by={report.SenderId} enemy={target.name}");
             return true;
         }
         return false;
@@ -510,7 +547,9 @@ internal sealed partial class SilkComboController
                 }
                 if (battle.Side > 0f) hero.FaceRight();
                 else hero.FaceLeft();
-                skill.SendEvent("PARRIED");
+                drivingStormGuardParry = true;
+                try { skill.SendEvent("PARRIED"); }
+                finally { drivingStormGuardParry = false; }
                 if (skill.ActiveStateName != "Parry Clash")
                 {
                     network.SendStormGuardReportToServer(new CoopStormGuardReportMessage(0, show.Token, stitchSerial, StormGuardSignal.Abort, 0f, 0f, ""));
@@ -530,8 +569,9 @@ internal sealed partial class SilkComboController
             var pos = EnemySceneHelper.SilkHand(hero.gameObject);
             network.SendStormGuardReportToServer(new CoopStormGuardReportMessage(0, show.Token, stitchSerial, StormGuardSignal.Slash, pos.x, pos.y, ""));
         }
-        if (!battle.SentCatch && battle.SentSlash && skill.ActiveStateName == "Parry Catch")
+        if (!battle.SentCatch && skill.ActiveStateName == "Parry Catch")
         {
+            battle.SentSlash = true;
             battle.SentCatch = true;
             FinishStitchTeleport(hero, ToUnity(show.D), battle.Side);
             var pos = EnemySceneHelper.SilkHand(hero.gameObject);
@@ -585,6 +625,7 @@ internal sealed partial class SilkComboController
             return;
         }
         BroadcastCombo(show.WithPhase(ComboPhase.Burst, guardBeat: (byte)(show.GuardBeat + 1), d: ToNum(point)), fx.Pair);
+        log($"[coop-actions] storm-guard.slash token={show.Token} beat={show.GuardBeat + 1} damage={damage} enemy={target.name}");
     }
 
     private bool TickStormGuard(ComboEffect fx, GameObject caster, GameObject defender, bool isHost)
@@ -723,7 +764,10 @@ internal sealed partial class SilkComboController
 
             if (combo == null || cast.Sent >= cast.Points.Count) continue;
             var pts = cast.Points.ToArray();
-            network.SendRuneBlastReportToServer(new CoopRuneBlastReportMessage(0, combo.Show.Token, cast.Serial, pts));
+            if (network.IsServerRunning)
+                OnServerRuneBlastReport(new CoopRuneBlastReportMessage(localId, combo.Show.Token, cast.Serial, pts));
+            else
+                network.SendRuneBlastReportToServer(new CoopRuneBlastReportMessage(0, combo.Show.Token, cast.Serial, pts));
             cast.Sent = cast.Points.Count;
         }
     }
@@ -808,6 +852,7 @@ internal sealed partial class SilkComboController
                 show = show.WithPhase(ComboPhase.Burst, a: eye, c: new NumVec2(elapsed, 0f),
                     duration: RuneSurgeRules.Duration, runes: picked);
                 BroadcastCombo(show, pair);
+                log($"[coop-actions] rune-surge.burst token={show.Token} runes={picked.Length} damage={RuneSurgeRules.Damage(picked.Length)}");
                 elapsed = 0f;
             }
         }
@@ -911,7 +956,7 @@ internal sealed partial class SilkComboController
             linkToken: GetLocalLinkToken()));
     }
 
-    private void OnLocalPaleNailHitEnemy(DamageEnemies attack, HealthManager part)
+    private void OnLocalPaleNailHitEnemy(DamageEnemies attack, HealthManager part, HitInstance hit)
     {
         var room = SilkConnectApi.Room;
         if (room == null || !IsComboReady()) return;
@@ -920,22 +965,33 @@ internal sealed partial class SilkComboController
         {
             var blade = localPaleBlades[i];
             if (blade.Blade != attack || blade.Body == null || Time.unscaledTime > blade.Until) continue;
-            var flight = blade.Body.linearVelocity;
-            if (flight.sqrMagnitude < 0.01f) continue;
-            flight.Normalize();
 
             var bounds = attack.TryGetComponent<Collider2D>(out var col) && col.isActiveAndEnabled
                 ? col.bounds : new UnityEngine.Bounds(blade.Body.position, Vector3.zero);
             var primary = SilkConnectApi.Combat?.ResolvePrimaryEnemy(part.GetComponent<Collider2D>()) ?? part;
             var hitPoint = part.TryGetComponent<Collider2D>(out var enemyCol)
                 ? enemyCol.ClosestPoint(bounds.center) : (Vector2)part.transform.position;
+
+            var flight = blade.Body.linearVelocity;
+            if (flight.sqrMagnitude < 0.01f)
+            {
+                var moved = blade.Body.position - blade.LastPos;
+                if (moved.sqrMagnitude >= 0.0004f) flight = moved;
+                else if (blade.LastFlightDir.sqrMagnitude >= 0.01f) flight = blade.LastFlightDir;
+                else flight = -(Vector2)blade.Body.transform.right;
+            }
+            if (flight.sqrMagnitude < 0.01f) continue;
+            flight.Normalize();
+
             string path = EnemySceneHelper.GetScenePath(primary.transform);
             if (string.IsNullOrEmpty(path)) continue;
 
             localPaleBlades.RemoveAt(i);
-            network.SendPaleNailContactToServer(new CoopPaleNailContactMessage(
-                0, room.CurrentScene,
-                new NailContactData(blade.Serial, blade.Index, ToNum(hitPoint), ToNum(flight), path)));
+            var contactData = new NailContactData(blade.Serial, blade.Index, ToNum(hitPoint), ToNum(flight), path);
+            if (network.IsServerRunning && room.TryGetLocalPlayerId(out ushort localId))
+                OnServerPaleNailContact(new CoopPaleNailContactMessage(localId, room.CurrentScene, contactData));
+            else
+                network.SendPaleNailContactToServer(new CoopPaleNailContactMessage(0, room.CurrentScene, contactData));
             break;
         }
     }
@@ -946,7 +1002,17 @@ internal sealed partial class SilkComboController
         {
             var b = localPaleBlades[i];
             if (!playing || b.Body == null || !b.Body.gameObject.activeInHierarchy || now > b.Until)
+            {
                 localPaleBlades.RemoveAt(i);
+                continue;
+            }
+            var curPos = b.Body.position;
+            var delta = curPos - b.LastPos;
+            if (delta.sqrMagnitude >= 0.0004f)
+            {
+                b.LastFlightDir = delta.normalized;
+                b.LastPos = curPos;
+            }
         }
     }
 
@@ -976,6 +1042,7 @@ internal sealed partial class SilkComboController
             stitchIndex: msg.Contact.Index, stitchTarget: enemy.GetInstanceID());
         StopReplacedWebs(show);
         BroadcastCombo(show, pair, nail: target);
+        log($"[coop-actions] combo.begin form=DoubleStitch token={show.Token} peers=({show.FirstPeer},{show.SecondPeer}) index={show.StitchIndex} enemy={enemy.name}");
     }
 
     private void FinishDoubleStitch(ComboEffect fx, ComboPairRecord pair, GameObject caster, float age)
@@ -984,12 +1051,14 @@ internal sealed partial class SilkComboController
         var target = fx.NailTarget;
         var wind = (Vector2)EnemySceneHelper.SilkHand(caster);
         var pt = ToUnity(show.B);
+        int stitchDamage = DoubleStitchRules.Damage(show.StitchIndex);
         if (IsLiveTarget(target) && StillCastingStorm(show.SecondPeer) &&
             DoubleStitchRules.CanHit(pair, age, (target.Shape.ClosestPoint(pt) - pt).sqrMagnitude) &&
             ClearGuardLine(wind, pt) &&
-            ApplyAuthoritativeComboHit(target.Part, target.Enemy, DoubleStitchRules.Damage(show.StitchIndex), wind.x, show.FirstPeer))
+            ApplyAuthoritativeComboHit(target.Part, target.Enemy, stitchDamage, wind.x, show.FirstPeer))
         {
             BroadcastCombo(show.WithPhase(ComboPhase.Burst, duration: DoubleStitchRules.Fade), null);
+            log($"[coop-actions] double-stitch.burst token={show.Token} index={show.StitchIndex} damage={stitchDamage} enemy={target.Enemy.name}");
         }
         else
         {

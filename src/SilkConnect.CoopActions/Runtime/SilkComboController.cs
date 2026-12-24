@@ -163,6 +163,19 @@ internal sealed partial class SilkComboController : IDisposable
                 postfix: new HarmonyMethod(typeof(SilkComboController), nameof(AfterHeroCheckParry)));
         }
 
+        var takeDamage = AccessTools.Method(typeof(HeroController), nameof(HeroController.TakeDamage),
+            new[]
+            {
+                typeof(GameObject), typeof(CollisionSide), typeof(int),
+                typeof(HazardType), typeof(DamagePropertyFlags), typeof(bool)
+            });
+        if (takeDamage != null)
+        {
+            harmony.Patch(takeDamage,
+                prefix: new HarmonyMethod(typeof(SilkComboController), nameof(BeforeHeroTakeDamageForParry)),
+                postfix: new HarmonyMethod(typeof(SilkComboController), nameof(AfterHeroTakeDamageForParry)));
+        }
+
         var dmgEnable = AccessTools.Method(typeof(DamageEnemies), "OnEnable");
         if (dmgEnable != null)
         {
@@ -174,7 +187,10 @@ internal sealed partial class SilkComboController : IDisposable
         if (hmHit != null)
         {
             harmony.Patch(hmHit,
-                postfix: new HarmonyMethod(typeof(SilkComboController), nameof(AfterHealthManagerHitForNails)));
+                prefix: new HarmonyMethod(typeof(SilkComboController), nameof(BeforeHealthManagerHitForNails))
+                {
+                    priority = Priority.First
+                });
         }
     }
 
@@ -190,8 +206,7 @@ internal sealed partial class SilkComboController : IDisposable
 
     private bool IsComboReady() =>
         network.IsActive && network.EffectiveRules.CoopSilkCombos &&
-        SilkConnectApi.Players?.IsLocalGameplayActionable() == true &&
-        SilkConnectApi.Rescue?.IsLocalDown != true;
+        CoopInputHelper.IsGameplayActive(HeroController.UnsafeInstance);
 
     private static NumVec2 ToNum(Vector2 v) => new(v.x, v.y);
     private static Vector2 ToUnity(NumVec2 p) => new(p.X, p.Y);
@@ -350,7 +365,7 @@ internal sealed partial class SilkComboController : IDisposable
 
         ComboAction? next = clip switch
         {
-            "AirSphere Attack" => ComboAction.Storm,
+            "AirSphere Attack" or "AirSphere Refresh" => ComboAction.Storm,
             "Silk Charge" or "Silk Charge Zap" => ComboAction.Dart,
             "NeedleThrow Throwing" or "Parry Stance" or "Parry Stance Ground" or
                 "Silk Bomb Antic" or "Silk Bomb Antic Q" or "Silk Boss Needle Cast" => ComboAction.Silk,
@@ -377,7 +392,9 @@ internal sealed partial class SilkComboController : IDisposable
                 ? ComboAction.DartEnd : ComboAction.Cancel);
         }
         else if (localCasting == ComboAction.Silk && localCastingSerial != 0 &&
-            localCastingSerial == stitchSerial && clip != "Parry Clash")
+            localCastingSerial == stitchSerial && clip != "Parry Clash" &&
+            !hero.cState.parryAttack &&
+            hero.silkSpecialFSM?.ActiveStateName is not ("Parry Clash" or "Parry Cross Slash" or "Parry Catch"))
         {
             FinishLocalCast(hero, ComboAction.Cancel);
         }
@@ -690,8 +707,8 @@ internal sealed partial class SilkComboController : IDisposable
         {
             ushort id = peers[i].PlayerId;
             if (!network.IsPeerInteractive(id) || !engine.CanEnterStorm(id, isHost)) continue;
-            var actor = room.GetRemotePlayerAvatar(id);
-            if (actor == null || actor.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name != "AirSphere Attack")
+            var actor = CoopInputHelper.GetRemotePlayerBody(id);
+            if (actor == null || !IsStormClip(actor.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name))
                 continue;
             Consider(id, actor, EnemySceneHelper.SilkHand(actor), null);
         }
@@ -703,7 +720,7 @@ internal sealed partial class SilkComboController : IDisposable
             if (kv.Key.Peer == localId || kv.Value.Use.Spent || now < kv.Value.EndedAt ||
                 now >= SilkComboEngine.EchoUntil(kv.Value.EndedAt, windupStart))
                 continue;
-            var actor = room.GetRemotePlayerAvatar(kv.Key.Peer);
+            var actor = CoopInputHelper.GetRemotePlayerBody(kv.Key.Peer);
             if (actor != null) Consider(kv.Key.Peer, actor, ToUnity(kv.Value.Centre), kv.Value);
         }
 
@@ -753,6 +770,12 @@ internal sealed partial class SilkComboController : IDisposable
     {
         var room = SilkConnectApi.Room;
         if (room == null || string.IsNullOrEmpty(room.CurrentScene)) return;
+        if (network.IsServerRunning && network.IsActive && network.EffectiveRules.CoopSilkCombos &&
+            room.TryGetLocalPlayerId(out ushort localId))
+        {
+            OnServerComboInput(new CoopComboInputMessage(localId, room.CurrentScene, input));
+            return;
+        }
         network.SendComboInput(new CoopComboInputMessage(0, room.CurrentScene, input));
     }
 
@@ -847,7 +870,7 @@ internal sealed partial class SilkComboController : IDisposable
         for (int i = 0; i < peers.Count; i++)
         {
             ushort id = peers[i].PlayerId;
-            var actor = room.GetRemotePlayerAvatar(id);
+            var actor = CoopInputHelper.GetRemotePlayerBody(id);
             if (actor == null || !network.IsPeerInteractive(id))
             {
                 if (echoCues.Remove(id, out var stale)) stale.View.Clear();
@@ -918,14 +941,14 @@ internal sealed partial class SilkComboController : IDisposable
             echoCues[peerId] = cue = new EchoCue();
         }
         if (windup && anim != null) cue.Ready ??= now - anim.ClipTimeSeconds;
-        else if (clip is not ("AirSphere Attack" or "Silk Charge" or "Silk Charge Zap" or
+        else if (!IsStormClip(clip) && clip is not ("Silk Charge" or "Silk Charge Zap" or
             "NeedleThrow Throwing" or "NeedleThrow Out" or "NeedleThrow Thread" or "NeedleThrow Burst"))
             cue.Ready = null;
 
         if (storm && anim != null) cue.Antic ??= now - anim.ClipTimeSeconds;
         if (!cue.Antic.HasValue) return;
         float fraction = (now - cue.Antic.Value) * 3f;
-        if (target == null || fraction >= 1f || (!storm && clip != "AirSphere Attack") ||
+        if (target == null || fraction >= 1f || (!storm && !IsStormClip(clip)) ||
             (caster.transform.position - target.transform.position).sqrMagnitude > 19f * 19f ||
             !CoopInputHelper.HasClearLineOfSight(caster.transform, EnemySceneHelper.SilkHand(target), target.transform))
         {
@@ -1315,11 +1338,14 @@ internal sealed partial class SilkComboController : IDisposable
                 !hero.cState.dead && PlayerData.instance is { health: > 0 };
         }
         if (!network.IsPeerInteractive(peerId) || SilkConnectApi.Rescue?.IsPeerDown(peerId) == true) return false;
-        var avatar = room.GetRemotePlayerAvatar(peerId);
+        var avatar = CoopInputHelper.GetRemotePlayerBody(peerId);
         if (avatar == null) return false;
         actor = avatar;
         return true;
     }
+
+    private static bool IsStormClip(string? clip) =>
+        clip is "AirSphere Attack" or "AirSphere Refresh";
 
     private bool StillCastingStorm(ushort peerId)
     {
@@ -1327,7 +1353,7 @@ internal sealed partial class SilkComboController : IDisposable
         if (room != null && room.TryGetLocalPlayerId(out ushort localId) && peerId == localId)
             return localCasting == ComboAction.Storm;
         return TryGetActor(peerId, out var actor) &&
-            actor.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name == "AirSphere Attack";
+            IsStormClip(actor.GetComponent<tk2dSpriteAnimator>()?.CurrentClip?.name);
     }
 
     private (ushort Partner, uint LinkToken) GetCurrentLinkForPeer(ushort peerId) =>
