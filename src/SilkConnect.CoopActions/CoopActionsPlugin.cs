@@ -70,7 +70,9 @@ public sealed class CoopActionsPlugin : BaseUnityPlugin
             () => Settings.ReadConfiguredHostRules(),
             msg => Logger.LogInfo(msg),
             () => Settings.NotifyChanged());
+        Settings.HostRulesChanged += () => Network.RefreshHostRules();
         Coordinator = new CoopActionsCoordinator(Network, Settings, msg => Logger.LogInfo(msg));
+        CoopTestProbe.Initialize(Network, Settings, Coordinator, msg => Logger.LogInfo(msg));
 
         Logger.LogInfo(
             $"[coop-actions] loaded v{CoopActionsMetadata.PluginVersion} proto=v{CoopActionsMetadata.ProtocolVersion} " +
@@ -103,10 +105,12 @@ public sealed class CoopActionsPlugin : BaseUnityPlugin
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void TickWithApi()
     {
+        CoopTestProbe.AdvanceFrameIfNeeded();
         if (!wired) TryWire();
         else if (Settings != null && Network != null && SilkConnectApi.Settings != null)
             Settings.RegisterWith(SilkConnectApi.Settings, Network);
 
+        Settings?.TickPostCloseInputGuard();
         Network?.Tick();
         Coordinator?.Tick();
     }
@@ -114,6 +118,7 @@ public sealed class CoopActionsPlugin : BaseUnityPlugin
     private void FixedUpdate()
     {
         if (!apiAvailable) return;
+        CoopTestProbe.AdvanceFrameIfNeeded();
         Coordinator?.FixedTick();
     }
 
@@ -127,6 +132,7 @@ public sealed class CoopActionsPlugin : BaseUnityPlugin
     private void DisposeWithApi()
     {
         SilkConnectApi.Ready -= TryWire;
+        CoopTestProbe.Dispose();
         Settings?.Unregister();
         Coordinator?.Dispose();
         Network?.Dispose();

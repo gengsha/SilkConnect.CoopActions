@@ -92,17 +92,17 @@ internal sealed class TetherAndCarryController
                 !TryGetLiveTetherPeer(anchorId, Time.unscaledTime, out var anchorObj, out var anchorSignal) ||
                 anchorSignal.Mode != TetherMode.Anchor)
             {
-                StopTether();
+                StopTether(reason: "fixed-cancel");
             }
             else
             {
                 var rb = CoopInputHelper.GetHeroBody(hero);
-                if (rb == null) { StopTether(); return; }
+                if (rb == null) { StopTether(reason: "no-rb"); return; }
                 Vector2 start = rb.position;
                 var step = tetherRoute.Step(new NumVec2(start.x, start.y), Time.time - tetherPullStartedAt, Time.fixedDeltaTime, out var nextPt);
                 if (step == PullStep.Blocked)
                 {
-                    StopTether();
+                    StopTether(reason: "blocked");
                 }
                 else if (step == PullStep.Arrived)
                 {
@@ -113,14 +113,14 @@ internal sealed class TetherAndCarryController
                         CoopInputHelper.HasClearLineOfSight(hero.transform, anchorObj.transform.position, anchorObj.transform) &&
                         carry.RideFromPull(tether, anchorId, anchorSignal, now, FindDartSilkAction(hero) != null))
                     {
-                        StopTether(stopMotion: true);
+                        StopTether(stopMotion: true, reason: "arrived-catch");
                         BeginRide(hero);
                         requestImmediatePulse();
                         log($"[coop-actions] carry.catchFromTether carrier={anchorId}");
                     }
                     else
                     {
-                        StopTether(stopMotion: true);
+                        StopTether(stopMotion: true, reason: "arrived");
                     }
                 }
                 else
@@ -139,7 +139,7 @@ internal sealed class TetherAndCarryController
             var rb = CoopInputHelper.GetHeroBody(hero);
             if (!carryEnabled || carrierObj == null || rb == null)
             {
-                EndCarry();
+                EndCarry("fixed-unavailable");
                 return;
             }
             float facing = -Mathf.Sign(carrierObj.transform.lossyScale.x);
@@ -148,7 +148,7 @@ internal sealed class TetherAndCarryController
             Vector2 current = rb.position;
             if ((targetPos - current).sqrMagnitude > CarrySessionState.BreakDistance * CarrySessionState.BreakDistance)
             {
-                EndCarry();
+                EndCarry("fixed-breakDist");
                 return;
             }
             carryVelocity = (targetPos - current) / Mathf.Max(0.0001f, Time.fixedDeltaTime);
@@ -169,7 +169,7 @@ internal sealed class TetherAndCarryController
 
         if (!enabled || (tether.Mode == TetherMode.Idle && !coopHeld && !incomingOfferFrom.HasValue) || !CanKeepTether(hero))
         {
-            if (tether.Mode != TetherMode.Idle) StopTether();
+            if (tether.Mode != TetherMode.Idle) StopTether(reason: "not-keepable");
             return;
         }
 
@@ -178,7 +178,7 @@ internal sealed class TetherAndCarryController
         {
             if (CoopInputHelper.IsJumpPressed() || CoopInputHelper.WasCoopPressed(settings) || CoopInputHelper.IsAttackPressed())
             {
-                StopTether();
+                StopTether(reason: "input-cancel");
                 return;
             }
 
@@ -189,7 +189,7 @@ internal sealed class TetherAndCarryController
                     (anchorRb.position - tetherOrigin).sqrMagnitude > 0.12f ||
                     !TryGetLiveTetherPeer(partnerId, now, out var targetObj, out var reply))
                 {
-                    StopTether();
+                    StopTether(reason: "anchor-moved-or-lost");
                     return;
                 }
 
@@ -197,8 +197,8 @@ internal sealed class TetherAndCarryController
                 {
                     if (!tether.Grant(partnerId, reply))
                     {
-                        if (!reply.IsIdle && reply.PartnerId != partnerId) StopTether();
-                        else if (Time.time - tetherAnchorStartedAt > 1.8f) StopTether();
+                        if (!reply.IsIdle && reply.PartnerId != partnerId) StopTether(reason: "offer-conflict");
+                        else if (Time.time - tetherAnchorStartedAt > 1.8f) StopTether(reason: "offer-timeout");
                         return;
                     }
                     tetherAnchorStartedAt = Time.time;
@@ -216,7 +216,7 @@ internal sealed class TetherAndCarryController
                         CoopInputHelper.HasClearLineOfSight(hero.transform, targetObj.transform.position, targetObj.transform) &&
                         carry.CatchFromPull(tether, partnerId, peerState.Pulse.Carry))
                     {
-                        StopTether(stopMotion: true);
+                        StopTether(stopMotion: true, reason: "caught-into-carry");
                         BeginCarryOwner(hero);
                         requestImmediatePulse();
                         log($"[coop-actions] carry.caughtFromTether rider={partnerId}");
@@ -226,7 +226,7 @@ internal sealed class TetherAndCarryController
 
                 if (!tether.Matches(partnerId, reply))
                 {
-                    StopTether();
+                    StopTether(reason: "peer-ended");
                 }
                 return;
             }
@@ -234,7 +234,7 @@ internal sealed class TetherAndCarryController
             // Rider side: Request -> wait WindupSeconds -> Pull.
             if (!TryGetLiveTetherPeer(partnerId, now, out var anchorObj, out var anchorSignal))
             {
-                StopTether();
+                StopTether(reason: "anchor-lost");
                 return;
             }
             if (tether.Mode == TetherMode.Request && anchorSignal.Mode == TetherMode.Anchor &&
@@ -242,7 +242,7 @@ internal sealed class TetherAndCarryController
             {
                 if (!tether.BeginPull(partnerId, anchorSignal))
                 {
-                    StopTether();
+                    StopTether(reason: "beginPull-fail");
                     return;
                 }
                 tetherPullStartedAt = Time.time;
@@ -359,9 +359,10 @@ internal sealed class TetherAndCarryController
 
     private void OnTetherHeroDamaged() => StopTether(stopMotion: false);
 
-    private void StopTether(bool stopMotion = true)
+    private void StopTether(bool stopMotion = true, string reason = "")
     {
         if (tether.Mode == TetherMode.Idle && tetherHero == null) return;
+        var prevMode = tether.Mode;
         if (tetherHero != null)
         {
             tetherHero.OnTakenDamage -= OnTetherHeroDamaged;
@@ -380,6 +381,8 @@ internal sealed class TetherAndCarryController
         tetherVisual.Clear();
         waitForCoopRelease = true;
         requestImmediatePulse();
+        if (prevMode != TetherMode.Idle)
+            log($"[coop-actions] tether.stop prev={prevMode} reason={reason}");
     }
 
     // --- CARRY ---
@@ -392,11 +395,11 @@ internal sealed class TetherAndCarryController
             if (!enabled || carryHero != hero || carry.Peer is not { } thrownId ||
                 !TryGetCarryPeer(hero, thrownId, now, out _, out var thrownSignal, out _))
             {
-                EndCarry();
+                EndCarry("throw-peerLost");
                 return;
             }
             if (!carry.Advance(thrownId, thrownSignal, now))
-                EndCarry();
+                EndCarry("throw-done");
             return;
         }
 
@@ -415,7 +418,7 @@ internal sealed class TetherAndCarryController
 
         if (!safe || (!carry.Peer.HasValue && !ready))
         {
-            if (carry.Peer.HasValue) EndCarry();
+            if (carry.Peer.HasValue) EndCarry("unsafe");
             carryTap = null;
             return;
         }
@@ -483,13 +486,13 @@ internal sealed class TetherAndCarryController
         if (carryHero != hero || PlayerData.instance == null ||
             carryStartHealth != PlayerData.instance.health + PlayerData.instance.healthBlue)
         {
-            EndCarry();
+            EndCarry("hero-or-hp");
             return;
         }
 
         if (carry.Mode == CarryMode.Riding && EscapePressed())
         {
-            EndCarry();
+            EndCarry("escape");
             return;
         }
 
@@ -499,7 +502,7 @@ internal sealed class TetherAndCarryController
 
         if (!TryGetCarryPeer(hero, peerId, now, out _, out var partnerSig, out _))
         {
-            EndCarry();
+            EndCarry("peer-lost");
             return;
         }
 
@@ -513,7 +516,7 @@ internal sealed class TetherAndCarryController
         var prevMode = carry.Mode;
         if (!carry.Advance(peerId, partnerSig, now))
         {
-            EndCarry();
+            EndCarry($"advance-fail:{prevMode}/{partnerSig.Mode}");
             return;
         }
 
@@ -578,12 +581,13 @@ internal sealed class TetherAndCarryController
         hero.AddInputBlocker(carry);
     }
 
-    private void OnCarryHeroDamaged() => EndCarry();
+    private void OnCarryHeroDamaged() => EndCarry("damaged");
 
-    private void EndCarry()
+    private void EndCarry(string reason = "")
     {
         carryTap = null;
-        bool wasRiding = carry.Mode == CarryMode.Riding;
+        var prevMode = carry.Mode;
+        bool wasRiding = prevMode == CarryMode.Riding;
         if (carryHero != null)
         {
             carryHero.OnTakenDamage -= OnCarryHeroDamaged;
@@ -602,6 +606,8 @@ internal sealed class TetherAndCarryController
         carry.Clear();
         if (!carryVisual.IsThrowing) carryVisual.Clear();
         requestImmediatePulse();
+        if (prevMode != CarryMode.Idle)
+            log($"[coop-actions] carry.end prev={prevMode} reason={reason}");
     }
 
     private bool TryGetCarryPeer(HeroController hero, ushort peerId, float now, out GameObject body, out CarrySignal signal, out bool peerGrabbable)

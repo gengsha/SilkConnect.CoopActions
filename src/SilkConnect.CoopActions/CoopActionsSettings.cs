@@ -4,6 +4,7 @@
 using System;
 using System.Collections.Generic;
 using BepInEx.Configuration;
+using GlobalEnums;
 using SilkConnect.Api;
 using UnityEngine;
 
@@ -28,6 +29,10 @@ internal sealed class CoopActionsSettings
 
     private ISilkSettingsHost? host;
     private bool registered;
+    private bool suppressHostRuleEvents;
+    private float restoreInputHandlerUntil;
+
+    internal event Action? HostRulesChanged;
 
     internal CoopActionsSettings(ConfigFile config)
     {
@@ -60,6 +65,112 @@ internal sealed class CoopActionsSettings
             "Local keyboard binding for the Co-op Action key (default G).");
         gamepadLeftStick = config.Bind("LocalInput", "GamepadLeftStick", true,
             "Allow pressing Gamepad Left Stick (L3) as the Co-op Action key.");
+
+        foreach (var entry in new[]
+        {
+            masterEnabled, coopBounce, coopTether, coopAid, coopCarry,
+            coopCocoonCrawl, coopClash, coopGuard, coopCrossSilk, coopDuet, coopSilkCombos
+        })
+        {
+            entry.SettingChanged += OnHostRuleEntryChanged;
+        }
+    }
+
+    private void OnHostRuleEntryChanged(object sender, EventArgs e)
+    {
+        if (!suppressHostRuleEvents)
+            HostRulesChanged?.Invoke();
+    }
+
+    internal bool ApplyHostRuleMask(CoopActionRuleFlags flags)
+    {
+        flags &= CoopActionRuleFlags.All;
+        suppressHostRuleEvents = true;
+        try
+        {
+            masterEnabled.Value = (flags & CoopActionRuleFlags.MasterEnabled) != 0;
+            coopBounce.Value = (flags & CoopActionRuleFlags.CoopBounce) != 0;
+            coopTether.Value = (flags & CoopActionRuleFlags.CoopTether) != 0;
+            coopAid.Value = (flags & CoopActionRuleFlags.CoopAid) != 0;
+            coopCarry.Value = (flags & CoopActionRuleFlags.CoopCarry) != 0;
+            coopCocoonCrawl.Value = (flags & CoopActionRuleFlags.CoopCocoonCrawl) != 0;
+            coopClash.Value = (flags & CoopActionRuleFlags.CoopClash) != 0;
+            coopGuard.Value = (flags & CoopActionRuleFlags.CoopGuard) != 0;
+            coopCrossSilk.Value = (flags & CoopActionRuleFlags.CoopCrossSilk) != 0;
+            coopDuet.Value = (flags & CoopActionRuleFlags.CoopDuet) != 0;
+            coopSilkCombos.Value = (flags & CoopActionRuleFlags.CoopSilkCombos) != 0;
+            config.Save();
+        }
+        finally
+        {
+            suppressHostRuleEvents = false;
+        }
+        HostRulesChanged?.Invoke();
+        NotifyChanged();
+        return true;
+    }
+
+    internal bool TrySetHostRuleFlag(string flagName, bool value)
+    {
+        if (!Enum.TryParse<CoopActionRuleFlags>(flagName, ignoreCase: true, out var flag))
+            return false;
+        ConfigEntry<bool>? entry = flag switch
+        {
+            CoopActionRuleFlags.MasterEnabled => masterEnabled,
+            CoopActionRuleFlags.CoopBounce => coopBounce,
+            CoopActionRuleFlags.CoopTether => coopTether,
+            CoopActionRuleFlags.CoopAid => coopAid,
+            CoopActionRuleFlags.CoopCarry => coopCarry,
+            CoopActionRuleFlags.CoopCocoonCrawl => coopCocoonCrawl,
+            CoopActionRuleFlags.CoopClash => coopClash,
+            CoopActionRuleFlags.CoopGuard => coopGuard,
+            CoopActionRuleFlags.CoopCrossSilk => coopCrossSilk,
+            CoopActionRuleFlags.CoopDuet => coopDuet,
+            CoopActionRuleFlags.CoopSilkCombos => coopSilkCombos,
+            _ => null
+        };
+        if (entry == null) return false;
+        suppressHostRuleEvents = true;
+        try
+        {
+            entry.Value = value;
+            config.Save();
+        }
+        finally
+        {
+            suppressHostRuleEvents = false;
+        }
+        HostRulesChanged?.Invoke();
+        NotifyChanged();
+        return true;
+    }
+
+    internal void ResetDefaults()
+    {
+        suppressHostRuleEvents = true;
+        try
+        {
+            masterEnabled.Value = true;
+            coopBounce.Value = true;
+            coopTether.Value = true;
+            coopAid.Value = true;
+            coopCarry.Value = true;
+            coopCocoonCrawl.Value = true;
+            coopClash.Value = true;
+            coopGuard.Value = true;
+            coopCrossSilk.Value = true;
+            coopDuet.Value = true;
+            coopSilkCombos.Value = true;
+            coopKeyPreset.Value = CoopKeyPreset.G;
+            gamepadLeftStick.Value = true;
+            config.Save();
+        }
+        finally
+        {
+            suppressHostRuleEvents = false;
+        }
+        HostRulesChanged?.Invoke();
+        NotifyChanged();
     }
 
     internal CoopKeyPreset LocalKeyPreset => CoopKeyPresets.Normalize((int)coopKeyPreset.Value);
@@ -105,9 +216,35 @@ internal sealed class CoopActionsSettings
             entryDescription: "配置多人合作动作、双人灵丝组合技及本机合作键。玩法创意与参考实现源自 JadeWithinInk/SSMP（LGPL-2.1），支持单边安装自动休眠。",
             attributionNotice: CoopActionsMetadata.InGameAttributionBanner,
             getItems: () => BuildItems(network),
-            getStatusBanner: network.FormatStatusBanner);
+            getStatusBanner: network.FormatStatusBanner,
+            onClosed: () => restoreInputHandlerUntil = Time.unscaledTime + 0.6f);
 
         settingsHost.RegisterExtensionPage(descriptor);
+    }
+
+    // SilkConnect 0.2.5 NativeMenuHost.RestoreGameplayInputAndDimmer calls InputHandler.StopUIInput()
+    // when closing F8 in-game, which leaves InputHandler.acceptingInput=false (disabling Esc pause
+    // and blocking InputHandler.PlayingInput from clearing ForceDreamNailRePress after Needolin).
+    // Self-heal once gameplay is cleanly resumed after closing our F8 extension sub-page.
+    internal void TickPostCloseInputGuard()
+    {
+        if (restoreInputHandlerUntil <= 0f) return;
+        if (Time.unscaledTime > restoreInputHandlerUntil)
+        {
+            restoreInputHandlerUntil = 0f;
+            return;
+        }
+        var gm = GameManager.UnsafeInstance;
+        var hero = HeroController.UnsafeInstance;
+        var ih = InputHandler.Instance;
+        if (gm == null || hero == null || ih == null) return;
+        if (gm.GameState == GameState.PLAYING && !gm.isPaused && !gm.IsInSceneTransition &&
+            UIManager.instance is { uiState: UIState.PLAYING } &&
+            hero.acceptingInput && !hero.controlReqlinquished && !ih.acceptingInput)
+        {
+            ih.StartAcceptingInput();
+            restoreInputHandlerUntil = 0f;
+        }
     }
 
     internal void NotifyChanged() => host?.NotifyExtensionSettingsChanged();

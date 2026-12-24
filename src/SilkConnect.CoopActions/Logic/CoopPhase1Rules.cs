@@ -557,16 +557,18 @@ public sealed class CarrySessionState
             return true;
         }
 
-        if (other.PairToken != Signal.PairToken) return false;
         if (Mode == CarryMode.Riding)
         {
+            if (other.Mode == CarryMode.Grab) return leaseUntil != 0f && now < leaseUntil;
+            if (other.PairToken != Signal.PairToken) return false;
             if (other.Mode == CarryMode.Carrying)
             {
                 leaseUntil = 0f;
                 return true;
             }
-            return other.Mode == CarryMode.Grab && now < leaseUntil;
+            return false;
         }
+        if (other.PairToken != Signal.PairToken) return false;
         if (Mode == CarryMode.Carrying) return other.Mode == CarryMode.Riding;
         if (Throwing) return other.Mode == CarryMode.Riding;
         return false;

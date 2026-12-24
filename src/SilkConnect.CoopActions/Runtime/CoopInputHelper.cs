@@ -73,13 +73,14 @@ internal static class CoopInputHelper
         return false;
     }
 
-    internal static bool IsUiBlocking() => !Application.isFocused || IsMenuBlocking();
+    internal static bool IsUiBlocking() =>
+        (!Application.isFocused && !CoopTestProbe.IsIsolatedRoomTest) || IsMenuBlocking();
 
     internal static bool IsCoopHeld(CoopActionsSettings settings)
     {
         if (IsUiBlocking()) return false;
         var key = settings.ResolvedKeyboardKey;
-        if (key != KeyCode.None && Input.GetKey(key)) return true;
+        if (key != KeyCode.None && (Input.GetKey(key) || CoopTestProbe.IsKeyHeld(key))) return true;
         if (settings.LocalGamepadLeftStick)
         {
             try
@@ -100,7 +101,7 @@ internal static class CoopInputHelper
     {
         if (IsUiBlocking()) return false;
         var key = settings.ResolvedKeyboardKey;
-        if (key != KeyCode.None && Input.GetKeyDown(key)) return true;
+        if (key != KeyCode.None && (Input.GetKeyDown(key) || CoopTestProbe.WasKeyDown(key))) return true;
         if (settings.LocalGamepadLeftStick)
         {
             try

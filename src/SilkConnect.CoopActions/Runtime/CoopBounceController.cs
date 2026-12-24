@@ -66,6 +66,7 @@ internal sealed class CoopBounceController
             if (nextStance == BraceStance.None) LocalBraceToken = 0;
             else if (LocalStance == BraceStance.None) LocalBraceToken = NextNonZeroToken();
             LocalStance = nextStance;
+            log($"[coop-actions] bounce.brace stance={LocalStance} token={LocalBraceToken}");
         }
 
         // 2. Render brace poses for local & interactive bracing teammates.
@@ -212,10 +213,12 @@ internal sealed class CoopBounceController
         if (room == null) return;
 
         GameObject? support = null;
+        bool isLocalSupport = false;
         if (room.TryGetLocalPlayerId(out ushort localId) && msg.SupportId == localId &&
             IsBracing && msg.BraceToken == LocalBraceToken)
         {
             support = HeroController.UnsafeInstance?.gameObject;
+            isLocalSupport = support != null;
         }
         else
         {
@@ -225,6 +228,7 @@ internal sealed class CoopBounceController
         if (support == null || !support.activeInHierarchy) return;
         TriggerLift(support);
         CoopInputHelper.SpawnSmallSilkBurst(support.transform.position + Vector3.up * 0.5f);
+        log($"[coop-actions] bounce.remoteImpact jumper={msg.JumperId} support={msg.SupportId} localSupport={isLocalSupport}");
     }
 
     private void RenderBrace(GameObject actor, bool air, float now)

@@ -109,6 +109,13 @@ internal sealed class CoopActionsNetwork : IDisposable
         bool connected = room.IsConnected;
         if (connected != wasConnected) OnConnectionChanged(connected);
 
+        if (connected && room.TryGetLocalPlayerId(out ushort localId) &&
+            clientState.ReevaluateLocalAcknowledgement(localId))
+        {
+            log($"[coop-actions] client.snapshot state={clientState.State} hostProto=v{clientState.HostProtocolVersion} readyPeers={clientState.ReadyPeerCount} ack={clientState.IsLocalAcknowledged} rules=0x{(ushort)clientState.EffectiveRules.Flags:X4}");
+            onStateChanged();
+        }
+
         if (connected && clientState.TickShouldSendHello(Time.unscaledTimeAsDouble))
         {
             var hello = CoopWireCodec.EncodeClientHello(CoopActionsMetadata.ProtocolVersion);
@@ -330,6 +337,21 @@ internal sealed class CoopActionsNetwork : IDisposable
         onStateChanged();
     }
 
+    internal bool RefreshHostRules()
+    {
+        if (transport == null || !transport.IsServerRunning) return false;
+        var next = readConfiguredHostRules();
+        if (!hostLedger.UpdateRules(next)) return false;
+        if (!next.MasterEnabled)
+        {
+            serverParryMatcher.Clear();
+            serverTwinCoordinator.Clear();
+        }
+        log($"[coop-actions] server.rulesUpdated rules=0x{(ushort)next.Flags:X4}");
+        BroadcastHostSnapshot();
+        return true;
+    }
+
     private void OnServerStarted()
     {
         var rules = readConfiguredHostRules();
@@ -543,11 +565,13 @@ internal sealed class CoopActionsNetwork : IDisposable
             var beforeRules = clientState.EffectiveRules;
             int beforeCount = clientState.ReadyPeerCount;
             bool beforeAck = clientState.IsLocalAcknowledged;
+            bool wasActive = IsActive;
             ushort? localId = room != null && room.TryGetLocalPlayerId(out ushort lid) ? lid : null;
-            clientState.OnHostSnapshot(snapshot, localId);
+            if (!clientState.OnHostSnapshot(snapshot, localId)) return;
             if (!IsActive)
             {
                 peerStates.Clear();
+                if (wasActive) SessionReset?.Invoke();
             }
             else if (peerStates.Count > 0)
             {

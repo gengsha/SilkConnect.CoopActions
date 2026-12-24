@@ -600,12 +600,14 @@ public readonly struct CoopHostSnapshotMessage
     public ushort HostProtocolVersion { get; }
     public CoopActionHostRules Rules { get; }
     public ushort[] ReadyPeerIds { get; }
+    public uint Revision { get; }
 
-    public CoopHostSnapshotMessage(ushort hostProtocolVersion, CoopActionHostRules rules, ushort[] readyPeerIds)
+    public CoopHostSnapshotMessage(ushort hostProtocolVersion, CoopActionHostRules rules, ushort[] readyPeerIds, uint revision = 0)
     {
         HostProtocolVersion = hostProtocolVersion;
         Rules = rules;
         ReadyPeerIds = readyPeerIds ?? Array.Empty<ushort>();
+        Revision = revision;
     }
 }
 
@@ -634,13 +636,14 @@ public static class CoopWireCodec
     public static byte[] EncodeHostSnapshot(CoopHostSnapshotMessage message)
     {
         int count = Math.Min(message.ReadyPeerIds.Length, MaxPeerList);
-        using var ms = new MemoryStream(6 + count * 2);
+        using var ms = new MemoryStream(10 + count * 2);
         using var bw = new BinaryWriter(ms);
         bw.Write((byte)CoopWireMessageKind.HostStateSnapshot);
         bw.Write(message.HostProtocolVersion);
         bw.Write((ushort)message.Rules.Flags);
         bw.Write((byte)count);
         for (int i = 0; i < count; i++) bw.Write(message.ReadyPeerIds[i]);
+        bw.Write(message.Revision);
         return ms.ToArray();
     }
 
@@ -652,14 +655,23 @@ public static class CoopWireCodec
         ushort version = (ushort)(payload[1] | (payload[2] << 8));
         ushort rawFlags = (ushort)(payload[3] | (payload[4] << 8));
         byte count = payload[5];
-        if (count > MaxPeerList || payload.Length < 6 + count * 2) return false;
+        int peerEnd = 6 + count * 2;
+        if (count > MaxPeerList || payload.Length < peerEnd) return false;
         var peers = count == 0 ? Array.Empty<ushort>() : new ushort[count];
         for (int i = 0; i < count; i++)
         {
             int offset = 6 + i * 2;
             peers[i] = (ushort)(payload[offset] | (payload[offset + 1] << 8));
         }
-        message = new CoopHostSnapshotMessage(version, new CoopActionHostRules((CoopActionRuleFlags)rawFlags), peers);
+        uint revision = 0;
+        if (payload.Length >= peerEnd + 4)
+        {
+            revision = (uint)(payload[peerEnd] |
+                              (payload[peerEnd + 1] << 8) |
+                              (payload[peerEnd + 2] << 16) |
+                              (payload[peerEnd + 3] << 24));
+        }
+        message = new CoopHostSnapshotMessage(version, new CoopActionHostRules((CoopActionRuleFlags)rawFlags), peers, revision);
         return true;
     }
 
@@ -1644,9 +1656,11 @@ public sealed class CoopHostCapabilityLedger
     private readonly ushort protocolVersion;
     private readonly HashSet<ushort> readyPeers = new();
     private readonly Dictionary<ushort, ushort> mismatchedPeers = new();
+    private uint snapshotRevision;
 
     public CoopActionHostRules ActiveRules { get; private set; } = CoopActionHostRules.Default;
     public int ReadyPeerCount => readyPeers.Count;
+    public uint SnapshotRevision => snapshotRevision;
 
     public CoopHostCapabilityLedger(ushort protocolVersion = CoopActionsMetadata.ProtocolVersion)
     {
@@ -1658,6 +1672,7 @@ public sealed class CoopHostCapabilityLedger
         readyPeers.Clear();
         mismatchedPeers.Clear();
         ActiveRules = hostRules;
+        snapshotRevision = 1;
     }
 
     public void StopSession()
@@ -1665,6 +1680,15 @@ public sealed class CoopHostCapabilityLedger
         readyPeers.Clear();
         mismatchedPeers.Clear();
         ActiveRules = CoopActionHostRules.Default;
+        snapshotRevision = 0;
+    }
+
+    public bool UpdateRules(CoopActionHostRules hostRules)
+    {
+        if (ActiveRules == hostRules) return false;
+        ActiveRules = hostRules;
+        snapshotRevision++;
+        return true;
     }
 
     public bool RecordClientHello(ushort playerId, ushort clientProtocolVersion, out bool protocolMatched)
@@ -1674,17 +1698,28 @@ public sealed class CoopHostCapabilityLedger
         if (protocolMatched)
         {
             mismatchedPeers.Remove(playerId);
-            return readyPeers.Add(playerId);
+            if (readyPeers.Add(playerId))
+            {
+                snapshotRevision++;
+                return true;
+            }
+            return false;
         }
         bool removed = readyPeers.Remove(playerId);
         mismatchedPeers[playerId] = clientProtocolVersion;
+        if (removed) snapshotRevision++;
         return removed;
     }
 
     public bool RemovePeer(ushort playerId)
     {
         mismatchedPeers.Remove(playerId);
-        return readyPeers.Remove(playerId);
+        if (readyPeers.Remove(playerId))
+        {
+            snapshotRevision++;
+            return true;
+        }
+        return false;
     }
 
     public bool IsPeerReady(ushort playerId) => readyPeers.Contains(playerId);
@@ -1699,7 +1734,7 @@ public sealed class CoopHostCapabilityLedger
     }
 
     public CoopHostSnapshotMessage BuildSnapshot() =>
-        new(protocolVersion, ActiveRules, SnapshotReadyPeers());
+        new(protocolVersion, ActiveRules, SnapshotReadyPeers(), snapshotRevision);
 }
 
 /// <summary>
@@ -1717,12 +1752,14 @@ public sealed class CoopClientCapabilityState
     private double nextHelloAt = -1.0;
     private ushort hostProtocolVersion;
     private bool localAcknowledged;
+    private uint lastAppliedRevision;
 
     public CoopSessionCapabilityState State { get; private set; } = CoopSessionCapabilityState.Offline;
     public CoopActionHostRules EffectiveRules { get; private set; } = CoopActionHostRules.Disabled;
     public ushort HostProtocolVersion => hostProtocolVersion;
     public int ReadyPeerCount => readyPeers.Count;
     public bool IsLocalAcknowledged => localAcknowledged;
+    public uint LastAppliedRevision => lastAppliedRevision;
 
     public CoopClientCapabilityState(ushort localProtocolVersion = CoopActionsMetadata.ProtocolVersion)
     {
@@ -1734,6 +1771,7 @@ public sealed class CoopClientCapabilityState
         readyPeers.Clear();
         hostProtocolVersion = 0;
         localAcknowledged = false;
+        lastAppliedRevision = 0;
         EffectiveRules = CoopActionHostRules.Disabled;
         State = CoopSessionCapabilityState.AwaitingHostHandshake;
         connectedAt = now;
@@ -1745,10 +1783,20 @@ public sealed class CoopClientCapabilityState
         readyPeers.Clear();
         hostProtocolVersion = 0;
         localAcknowledged = false;
+        lastAppliedRevision = 0;
         EffectiveRules = CoopActionHostRules.Disabled;
         State = CoopSessionCapabilityState.Offline;
         connectedAt = -1.0;
         nextHelloAt = -1.0;
+    }
+
+    public bool ReevaluateLocalAcknowledgement(ushort localPlayerId)
+    {
+        if (State != CoopSessionCapabilityState.Active || localPlayerId == ushort.MaxValue) return false;
+        bool ackNow = readyPeers.Contains(localPlayerId);
+        if (ackNow == localAcknowledged) return false;
+        localAcknowledged = ackNow;
+        return true;
     }
 
     public bool TickShouldSendHello(double now)
@@ -1780,9 +1828,13 @@ public sealed class CoopClientCapabilityState
         return false;
     }
 
-    public void OnHostSnapshot(CoopHostSnapshotMessage snapshot, ushort? localPlayerId = null)
+    public bool OnHostSnapshot(CoopHostSnapshotMessage snapshot, ushort? localPlayerId = null)
     {
-        if (State == CoopSessionCapabilityState.Offline) return;
+        if (State == CoopSessionCapabilityState.Offline) return false;
+        // Drop stale out-of-order snapshots (e.g. eager connect snapshot arriving after post-Hello broadcast).
+        if (snapshot.Revision != 0 && snapshot.Revision < lastAppliedRevision) return false;
+        if (snapshot.Revision != 0) lastAppliedRevision = snapshot.Revision;
+
         hostProtocolVersion = snapshot.HostProtocolVersion;
         readyPeers.Clear();
         if (snapshot.HostProtocolVersion != localProtocolVersion)
@@ -1790,13 +1842,14 @@ public sealed class CoopClientCapabilityState
             localAcknowledged = false;
             State = CoopSessionCapabilityState.ProtocolMismatch;
             EffectiveRules = CoopActionHostRules.Disabled;
-            return;
+            return true;
         }
         State = CoopSessionCapabilityState.Active;
         EffectiveRules = snapshot.Rules;
         for (int i = 0; i < snapshot.ReadyPeerIds.Length; i++)
             if (snapshot.ReadyPeerIds[i] != ushort.MaxValue) readyPeers.Add(snapshot.ReadyPeerIds[i]);
-        localAcknowledged = !localPlayerId.HasValue || readyPeers.Contains(localPlayerId.Value);
+        localAcknowledged = localPlayerId.HasValue && readyPeers.Contains(localPlayerId.Value);
+        return true;
     }
 
     public bool IsInteractionActiveWith(ushort localPlayerId, ushort peerPlayerId) =>

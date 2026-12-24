@@ -221,9 +221,17 @@ Check(blockedStep == PullStep.Blocked, "Wall-stalled tether releases cleanly");
 var carrierSession = new CarrySessionState();
 var riderSession = new CarrySessionState();
 Check(carrierSession.Grab(1, 700u, 1.0f), "Carrier grabs peer 1");
-Check(riderSession.Ride(0, carrierSession.Signal, 800u, 1.05f, canSharpDart: true), "Rider enters Riding");
+var initialGrabSignal = carrierSession.Signal;
+Check(riderSession.Ride(0, initialGrabSignal, 800u, 1.05f, canSharpDart: true), "Rider enters Riding");
+// Rider MUST tolerate Carrier's in-flight Grab signal (PairToken=0) while waiting for Carrying ACK within lease!
+Check(riderSession.Advance(0, initialGrabSignal, 1.10f) && riderSession.Mode == CarryMode.Riding,
+    "Rider stays Riding while awaiting Carrier Grab->Carrying ACK within lease");
+Check(!riderSession.Advance(0, initialGrabSignal, 1.90f),
+    "Rider times out if Carrier never advances past Grab within lease");
 Check(carrierSession.Advance(1, riderSession.Signal, 1.1f) && carrierSession.Mode == CarryMode.Carrying, "Carrier advances to Carrying");
 Check(riderSession.Advance(0, carrierSession.Signal, 1.15f) && riderSession.Mode == CarryMode.Riding, "Rider stays Riding");
+Check(!riderSession.Advance(0, initialGrabSignal, 1.20f),
+    "Once Carrying is acknowledged (lease cleared), stale Grab signal is rejected");
 carrierSession.RequestThrow(facingRight: true, 2.0f);
 Check(carrierSession.Mode == CarryMode.ThrowRight, "Carrier enters ThrowRight");
 carrierSession.FundSharpDartThrow(1, riderSession.Signal, () => 4);
@@ -689,5 +697,58 @@ Check(CoopActionsMetadata.MinimumSilkConnectVersion == "0.2.5" &&
       CoopActionsMetadata.TestedGameVersion == "1.1.33502" &&
       CoopActionsMetadata.TestedSteamBuild == "27590378",
     "Version metadata reflects SilkConnect 0.2.5+ and Silksong 1.1.33502 / 27590378");
+
+// 26. Live host rule updates & client snapshot bitmask sync.
+var liveLedger = new CoopHostCapabilityLedger(protocolVersion: 4);
+liveLedger.StartSession(allRules);
+Check(liveLedger.RecordClientHello(0, 4, out _) && liveLedger.RecordClientHello(1, 4, out _),
+    "Live rules ledger registers Host 0 and Guest 1");
+Check(!liveLedger.UpdateRules(allRules), "No-op UpdateRules returns false");
+var noDuet = allRules.WithFlag(CoopActionRuleFlags.CoopDuet, false);
+Check(liveLedger.UpdateRules(noDuet) && liveLedger.ActiveRules == noDuet,
+    "UpdateRules updates ActiveRules when bitmask changes");
+var liveClient = new CoopClientCapabilityState(localProtocolVersion: 4);
+liveClient.OnConnected(30.0);
+liveClient.OnHostSnapshot(liveLedger.BuildSnapshot(), localPlayerId: 1);
+Check(liveClient.State == CoopSessionCapabilityState.Active &&
+      !liveClient.EffectiveRules.CoopDuet &&
+      liveClient.EffectiveRules.CoopClash &&
+      liveClient.IsInteractionActiveWith(1, 0),
+    "Client syncs disabled single rule bit while staying Active");
+var masterOffLive = noDuet.WithFlag(CoopActionRuleFlags.MasterEnabled, false);
+Check(liveLedger.UpdateRules(masterOffLive), "Host can disable MasterEnabled live");
+liveClient.OnHostSnapshot(liveLedger.BuildSnapshot(), localPlayerId: 1);
+Check(!liveClient.EffectiveRules.MasterEnabled && !liveClient.IsInteractionActiveWith(1, 0),
+    "Disabling MasterEnabled live deactivates peer interaction on client");
+Check(liveClient.FormatStatusBanner(isHost: false).Contains("关闭合作玩法总开关", StringComparison.Ordinal),
+    "Disabled master status banner explains master switch is off");
+Check(liveLedger.UpdateRules(allRules), "Host restores all rules live");
+liveClient.OnHostSnapshot(liveLedger.BuildSnapshot(), localPlayerId: 1);
+Check(liveClient.EffectiveRules == allRules && liveClient.IsInteractionActiveWith(1, 0),
+    "Restoring all rules live re-enables peer interaction cleanly");
+
+// 27. Out-of-order HostStateSnapshot revision guard & deferred localPlayerId acknowledgement.
+var revLedger = new CoopHostCapabilityLedger(protocolVersion: 4);
+revLedger.StartSession(allRules);
+revLedger.RecordClientHello(0, 4, out _);
+var snapRevOld = revLedger.BuildSnapshot(); // rev=2, peers=[0]
+revLedger.RecordClientHello(1, 4, out _);
+var snapRevNew = revLedger.BuildSnapshot(); // rev=3, peers=[0,1]
+Check(snapRevNew.Revision > snapRevOld.Revision, "Snapshot revision increments monotonically on peer changes");
+var encodedRev = CoopWireCodec.EncodeHostSnapshot(snapRevNew);
+Check(CoopWireCodec.TryDecodeHostSnapshot(encodedRev, out var decodedRev) && decodedRev.Revision == snapRevNew.Revision,
+    "HostStateSnapshot wire codec round-trips Revision");
+var oooClient = new CoopClientCapabilityState(localProtocolVersion: 4);
+oooClient.OnConnected(40.0);
+// Newer rev=3 arrives BEFORE localPlayerId is known, then stale rev=2 arrives out of order:
+Check(oooClient.OnHostSnapshot(snapRevNew, localPlayerId: null), "Newer snapshot accepted even before localPlayerId known");
+Check(oooClient.ReadyPeerCount == 2 && !oooClient.IsLocalAcknowledged,
+    "Deferred localPlayerId keeps IsLocalAcknowledged=false until evaluated");
+oooClient.ReevaluateLocalAcknowledgement(1);
+Check(oooClient.IsLocalAcknowledged, "ReevaluateLocalAcknowledgement flips ack=True once localPlayerId=1 resolves");
+Check(!oooClient.OnHostSnapshot(snapRevOld, localPlayerId: 1),
+    "Stale out-of-order rev=2 snapshot is rejected after rev=3");
+Check(oooClient.ReadyPeerCount == 2 && oooClient.IsLocalAcknowledged,
+    "Stale snapshot cannot regress ReadyPeerCount from 2 back to 1");
 
 Console.WriteLine($"CoopActionsRules: {passed} checks passed.");

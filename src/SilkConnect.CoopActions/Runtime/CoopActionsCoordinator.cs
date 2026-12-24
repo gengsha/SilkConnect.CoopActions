@@ -32,6 +32,13 @@ internal sealed class CoopActionsCoordinator : IDisposable
     private float nextPulseAt;
     private bool pulseDirty;
 
+    internal BraceStance LocalBraceStance => bounce.LocalStance;
+    internal TetherMode LocalTetherMode => tetherCarry.LocalTetherSignal.Mode;
+    internal CarryMode LocalCarryMode => tetherCarry.LocalCarrySignal.Mode;
+    internal bool LocalCarryReady => tetherCarry.LocalCarryReady;
+    internal bool LocalAidCasting => aid.IsCastingAid;
+    internal bool LocalCanBeAided => aid.LocalCanBeAided;
+
     internal CoopActionsCoordinator(CoopActionsNetwork network, CoopActionsSettings settings, Action<string> log)
     {
         this.network = network;
