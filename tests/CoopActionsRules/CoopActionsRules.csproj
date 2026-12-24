@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net9.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/SilkConnect.CoopActions/CoopActionsRules.cs" Link="CoopActionsRules.cs" />
+    <Compile Include="../../src/SilkConnect.CoopActions/Logic/CoopPhase1Rules.cs" Link="CoopPhase1Rules.cs" />
+    <Compile Include="../../src/SilkConnect.CoopActions/Logic/CoopPhase2Rules.cs" Link="CoopPhase2Rules.cs" />
+    <Compile Include="../../src/SilkConnect.CoopActions/Logic/CoopPhase3Rules.cs" Link="CoopPhase3Rules.cs" />
+  </ItemGroup>
+</Project>
