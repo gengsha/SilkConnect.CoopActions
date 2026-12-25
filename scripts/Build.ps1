@@ -1,11 +1,24 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [ValidateSet('Debug', 'Release')][string]$Configuration = 'Release',
     [string]$SilkConnectDll,
-    [string]$SilksongPath
+    [string]$SilksongPath,
+    [switch]$Installer,
+    [switch]$SkipInstaller
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+
+if ($Installer) {
+    $installerProj = Join-Path $repo 'src/SilkConnect.CoopActions.Installer/SilkConnect.CoopActions.Installer.csproj'
+    Write-Host "[CoopActions] Building Windows installer ($Configuration)..."
+    & dotnet build $installerProj -c $Configuration --nologo
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
+    $exe = Join-Path $repo "src/SilkConnect.CoopActions.Installer/bin/$Configuration/net472/一键安装.exe"
+    $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    Write-Host "[CoopActions] Built installer: $exe (SHA256=$exeSha)"
+    return
+}
 
 if (!$SilksongPath) { $SilksongPath = $env:SILKSONG_PATH }
 if (!$SilksongPath) {
@@ -47,3 +60,13 @@ if ($LASTEXITCODE -ne 0) { throw "CoopActionsRules failed with exit code $LASTEX
 $dll = Join-Path $repo "src/SilkConnect.CoopActions/bin/$Configuration/netstandard2.1/SilkConnect.CoopActions.dll"
 $sha = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
 Write-Host "[CoopActions] Built: $dll (SHA256=$sha)"
+
+if (!$SkipInstaller) {
+    $installerProj = Join-Path $repo 'src/SilkConnect.CoopActions.Installer/SilkConnect.CoopActions.Installer.csproj'
+    Write-Host "[CoopActions] Building Windows installer ($Configuration)..."
+    & dotnet build $installerProj -c $Configuration --nologo
+    if ($LASTEXITCODE -ne 0) { throw "Installer build failed with exit code $LASTEXITCODE." }
+    $exe = Join-Path $repo "src/SilkConnect.CoopActions.Installer/bin/$Configuration/net472/一键安装.exe"
+    $exeSha = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+    Write-Host "[CoopActions] Built installer: $exe (SHA256=$exeSha)"
+}

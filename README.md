@@ -23,13 +23,24 @@
 
 ### 1. 安装与卸载
 
-1. 先正确安装 **BepInEx 5.4.22.0** 与 **[SilkConnect](https://github.com/gengsha/SilkConnect/releases) `>= 0.2.5`**。
-2. 前往 [Releases](https://github.com/gengsha/SilkConnect.CoopActions/releases) 下载 **`SilkConnect.CoopActions-x.y.z.zip`**（不要下载 Source code）。
-3. 将压缩包内的 `BepInEx\plugins\SilkConnect.CoopActions.dll` 复制到游戏目录：
+#### 方式一：一键安装器（推荐）
+
+1. 先确保已安装 **[SilkConnect](https://github.com/gengsha/SilkConnect/releases/latest) `>= 0.2.5`**（其一键安装器已内置 BepInEx 5 与 SSMP）。
+2. 前往 [Releases](https://github.com/gengsha/SilkConnect.CoopActions/releases) 下载 **`SilkConnect.CoopActions-x.y.z.zip`**（不要下载 Source code），**完整解压**到任意文件夹并先关闭游戏。
+3. 双击运行「**`一键安装.exe`**」（英文系统也可运行 `CoopActionsInstaller.exe`）：
+   - 自动识别各盘 Steam 游戏库中的《空洞骑士：丝之歌》，也可手动选择 `Hollow Knight Silksong.exe`。
+   - **前置版本校验**：自动检测目录中是否已安装 `SilkConnect >= 0.2.5`（含 BepInEx 5）。若未安装或版本过低（如 `0.2.4`），**安装会直接中止并弹出 SilkConnect 官方下载引导**（支持一键打开 Releases 下载页、复制链接与安装后重新检查）。
+   - 检测通过后点击 **「安装 / 更新」** 即可自动校验、备份并安装；需要卸载时再次打开安装器点击 **「卸载并恢复」**，仅移除本拓展包，不影响 `SilkConnect` 主包、BepInEx、其他模组或当前个人存档。
+   - 命令行静默模式：`一键安装.exe --detect` / `--inspect "<游戏目录>"` / `--install "<游戏目录>"` / `--uninstall "<游戏目录>"`。
+
+#### 方式二：手动安装
+
+1. 确保已安装 BepInEx 5 与 [SilkConnect](https://github.com/gengsha/SilkConnect/releases/latest) `>= 0.2.5`。
+2. 将压缩包内的 `payload\BepInEx\plugins\SilkConnect.CoopActions.dll` 复制到游戏目录：
    ```text
    <游戏目录>\BepInEx\plugins\SilkConnect.CoopActions.dll
    ```
-4. **卸载**：直接删除 `BepInEx\plugins\SilkConnect.CoopActions.dll` 即可，不会影响 `SilkConnect` 主包或个人存档。
+3. **卸载**：直接删除 `BepInEx\plugins\SilkConnect.CoopActions.dll` 即可，不会影响 `SilkConnect` 主包或个人存档。
 
 ---
 
@@ -93,10 +104,13 @@
 需要先构建包含 `SilkConnect.Api` 的 `SilkConnect.dll`（`>= 0.2.5`，默认从平级目录 `../SilkConnect/src/SilkConnect/bin/Release/netstandard2.1/SilkConnect.dll` 解析，也可通过 `-SilkConnectDll` 指定）：
 
 ```powershell
-# Release 构建 + 规则单测
+# Release 构建（插件 + 一键安装器）+ 规则单测
 pwsh -NoProfile -File scripts/Build.ps1
 
-# 打包独立发布 ZIP（含 SHA256SUMS、RELEASE-MANIFEST、LICENSE 与上游 LGPL-2.1 副本）
+# 一键安装器全路径自动化验证（版本拦截、下载引导、更新、回滚与卸载）
+pwsh -NoProfile -File scripts/Test-Installer.ps1
+
+# 打包独立发布 ZIP（含一键安装器、SHA256SUMS、RELEASE-MANIFEST、LICENSE 与上游 LGPL-2.1 副本）
 pwsh -NoProfile -File scripts/Package-CoopActions.ps1 -Version 0.1.0 -Channel release -Overwrite
 
 # 双端 / 三端可见联机烟雾测试（复用 SilkConnect 隔离槽位，默认静音按 F7 切换音频）
