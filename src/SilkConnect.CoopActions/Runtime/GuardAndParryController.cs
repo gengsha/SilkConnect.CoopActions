@@ -43,6 +43,9 @@ internal sealed class GuardAndParryController : IDisposable
     private uint guardSerial;
     private int lastClashFrame = -1;
 
+    internal bool HasActiveGuard => guards.Active.HasValue;
+    internal bool ActiveGuardLinked => guards.Active is { Offer.Linked: true };
+
     internal GuardAndParryController(
         CoopActionsNetwork network,
         CrossSilkController crossSilk,
@@ -220,12 +223,14 @@ internal sealed class GuardAndParryController : IDisposable
                 if (!guards.ProtectSelf(offer, now)) return;
                 ownGuardView.Start(guards.Active!.Value, now);
                 network.SendGuardPacket(new CoopGuardPacketMessage(CoopGuardKind.SelfGuard, 0, peerId, serial, linkToken));
+                log($"[coop-actions] guard.self peer={peerId} linked={offer.Linked} serial={serial}");
                 return;
             }
         }
 
         if (!guards.TrackSent(offer, now)) return;
         network.SendGuardPacket(new CoopGuardPacketMessage(CoopGuardKind.Offer, 0, peerId, serial, linkToken));
+        log($"[coop-actions] guard.offer target={peerId} linked={offer.Linked} serial={serial}");
     }
 
     private ushort? SelectGuardPartner(HeroController hero, out uint linkToken)
@@ -303,6 +308,7 @@ internal sealed class GuardAndParryController : IDisposable
                     ownGuardView.Start(guards.Active!.Value, now);
                     network.SendGuardPacket(new CoopGuardPacketMessage(
                         CoopGuardKind.Accepted, 0, offer.PeerId, offer.Serial, offer.LinkToken));
+                    log($"[coop-actions] guard.accepted peer={offer.PeerId} linked={offer.Linked} serial={offer.Serial}");
                 }
                 break;
 
@@ -341,9 +347,15 @@ internal sealed class GuardAndParryController : IDisposable
             !source.TryGetComponent<DamageHero>(out var hit) ||
             !hit.isActiveAndEnabled || hit.damageDealt != amount ||
             EnemySceneHelper.ResolveMeleeEnemy(hit) == null ||
-            !EnemySceneHelper.CanHurtHero(hero) ||
-            EnemySceneHelper.ReadEnemyHit(hero, source, hit).Avoided)
+            !EnemySceneHelper.CanHurtHero(hero))
             return false;
+
+        if (EnemySceneHelper.ReadEnemyHit(hero, source, hit).Avoided)
+        {
+            if (guards.Active is { Offer: var preserved })
+                log($"[coop-actions] guard.avoided peer={preserved.PeerId} linked={preserved.Linked}");
+            return false;
+        }
 
         float now = Time.unscaledTime;
         if (ReferenceEquals(hit, blockedContact) && now < blockedContactUntil)
@@ -371,7 +383,10 @@ internal sealed class GuardAndParryController : IDisposable
         var hero = HeroController.UnsafeInstance;
         var data = PlayerData.instance;
         if (hero != null && data != null && data.silk >= 1)
+        {
             hero.TakeSilk(1);
+            log($"[coop-actions] guard.silk-spent peer={offer.PeerId} silk={data.silk}");
+        }
     }
 
     private void TriggerGuardImpact(GuardVisual view, GuardOfferData offer, GameObject target, CollisionSide side)

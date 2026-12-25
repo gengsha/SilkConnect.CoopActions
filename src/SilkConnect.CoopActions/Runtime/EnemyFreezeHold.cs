@@ -327,8 +327,9 @@ internal sealed class SilkFlyerPrisoner
         return IsSafeFloor(hit) && hit.distance >= 0.12f;
     }
 
-    private static bool IsPathClear(HealthManager enemy, Vector2 a, Vector2 b, Vector2 size, List<Collider2D> buffer)
+    private static bool IsPathClear(HealthManager enemy, Vector2 a, Vector2 b, Vector2 size, List<Collider2D> buffer, out string blockedBy)
     {
+        blockedBy = "";
         buffer.Clear();
         var sweep = size + new Vector2(Mathf.Abs(a.x - b.x), Mathf.Abs(a.y - b.y));
         Physics2D.OverlapBox((a + b) * 0.5f, sweep, 0f, new ContactFilter2D().NoFilter(), buffer);
@@ -337,29 +338,43 @@ internal sealed class SilkFlyerPrisoner
             var c = buffer[i];
             if (c == null || c.transform.IsChildOf(enemy.transform)) continue;
             var layer = (PhysLayers)c.gameObject.layer;
-            if (layer is PhysLayers.TERRAIN or PhysLayers.HERO_ONLY or PhysLayers.WATER ||
+            if ((!c.isTrigger && layer is PhysLayers.TERRAIN or PhysLayers.HERO_ONLY) ||
+                layer == PhysLayers.WATER ||
                 EnemySceneHelper.IsUnsafeSurface(c))
+            {
+                blockedBy = $"{c.name}[{layer},trig={c.isTrigger}]";
                 return false;
+            }
         }
         return true;
     }
 
-    internal static bool TryFindLanding(HealthManager enemy, out Vector2 landing)
+    private static bool IsPathClear(HealthManager enemy, Vector2 a, Vector2 b, Vector2 size, List<Collider2D> buffer) =>
+        IsPathClear(enemy, a, b, size, buffer, out _);
+
+    internal static bool TryFindLanding(HealthManager enemy, out Vector2 landing) =>
+        TryFindLanding(enemy, out landing, out _);
+
+    internal static bool TryFindLanding(HealthManager enemy, out Vector2 landing, out string rejectReason)
     {
         landing = default;
-        if (!IsEligibleFlyer(enemy, out var shape)) return false;
+        rejectReason = "";
+        if (!IsEligibleFlyer(enemy, out var shape)) { rejectReason = "not-eligible-flyer"; return false; }
         var start = (Vector2)enemy.transform.position;
         var size = (Vector2)shape.bounds.size;
         var center = (Vector2)shape.bounds.center;
-        if (!(size.x > 0f && size.y > 0f)) return false;
+        if (!(size.x > 0f && size.y > 0f)) { rejectReason = "zero-bounds"; return false; }
 
         var hit = Physics2D.BoxCast(center, size, 0f, Vector2.down, SilkSnareRules.MaxDepth, 1 << (int)PhysLayers.TERRAIN);
-        if (!IsSafeFloor(hit) || hit.distance < SilkSnareRules.MinDepth) return false;
+        if (!IsSafeFloor(hit)) { rejectReason = $"unsafe-floor(col={hit.collider?.name ?? "null"},dist={hit.distance:F2},ny={hit.normal.y:F2})"; return false; }
+        if (hit.distance < SilkSnareRules.MinDepth) { rejectReason = $"too-close(dist={hit.distance:F2})"; return false; }
         var end = center + Vector2.down * (hit.distance - Clearance);
         var buf = new List<Collider2D>(16);
-        if (!IsSupported(end, size) || !IsPathClear(enemy, center, end, size, buf)) return false;
+        if (!IsSupported(end, size)) { rejectReason = $"unsupported(dist={hit.distance:F2})"; return false; }
+        if (!IsPathClear(enemy, center, end, size, buf, out string blockedBy)) { rejectReason = $"path-blocked({blockedBy},dist={hit.distance:F2})"; return false; }
         landing = new Vector2(start.x, start.y - hit.distance + Clearance);
-        return InFlightArea(enemy, start) && InFlightArea(enemy, landing);
+        if (!InFlightArea(enemy, start) || !InFlightArea(enemy, landing)) { rejectReason = "out-of-flight-area"; return false; }
+        return true;
     }
 
     internal static SilkFlyerPrisoner? Catch(HealthManager enemy, Vector2 start, Vector2 landing)

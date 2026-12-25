@@ -29,6 +29,7 @@ internal sealed class CrossSilkController : IDisposable
         internal readonly uint LinkToken;
         internal readonly HealthManager? Victim;
         internal readonly SilkFlyerPrisoner? Prisoner;
+        internal readonly string EnemyName;
         internal readonly string EnemyPath;
         internal readonly Vector2 Start;
         internal readonly Vector2 Landing;
@@ -62,6 +63,7 @@ internal sealed class CrossSilkController : IDisposable
             LinkToken = linkToken;
             Victim = victim;
             Prisoner = prisoner;
+            EnemyName = victim != null ? victim.name : "?";
             EnemyPath = enemyPath;
             Start = start;
             Landing = landing;
@@ -77,7 +79,7 @@ internal sealed class CrossSilkController : IDisposable
             Radius = r;
         }
 
-        internal bool Step()
+        internal bool Step(Action<ActiveTrap, string>? onReleased)
         {
             float age = Age;
             float floor = age - Fall.Touchdown;
@@ -85,8 +87,15 @@ internal sealed class CrossSilkController : IDisposable
             if (IsAuthorityOwned)
             {
                 if (Victim == null || !Victim.isActiveAndEnabled || Victim.isDead || Victim.hp <= 0)
+                {
+                    if (!Released) { Release(); onReleased?.Invoke(this, "dead"); }
                     return false;
-                if (floor >= Fall.Hold) Release();
+                }
+                if (floor >= Fall.Hold && !Released)
+                {
+                    Release();
+                    onReleased?.Invoke(this, "hold");
+                }
             }
 
             Vector2 pos = Start;
@@ -153,6 +162,7 @@ internal sealed class CrossSilkController : IDisposable
     internal ushort? LinkedPeerId => session.PeerId;
     internal bool IsActiveOrOffering => session.PeerId.HasValue;
     internal bool IsJoined => session.Joined && !session.Suspended;
+    internal int ActiveSnareCount => traps.Count;
     internal Func<ushort, ushort, bool>? IsSuppressedByWeb;
 
     internal uint GuardLinkToken(ushort peerId) => session.GuardLinkToken(peerId);
@@ -300,7 +310,7 @@ internal sealed class CrossSilkController : IDisposable
         }
 
         ushort partnerId = peer.Value;
-        var partnerAvatar = room.GetRemotePlayerAvatar(partnerId);
+        var partnerAvatar = CoopInputHelper.GetRemotePlayerBody(partnerId);
         if (partnerAvatar == null || SilkConnectApi.Rescue?.IsPeerDown(partnerId) == true)
         {
             StopLink("partner unavailable");
@@ -364,7 +374,7 @@ internal sealed class CrossSilkController : IDisposable
         {
             ushort id = peers[i].PlayerId;
             if (!network.IsPeerInteractive(id) || SilkConnectApi.Rescue?.IsPeerDown(id) == true) continue;
-            var avatar = room.GetRemotePlayerAvatar(id);
+            var avatar = CoopInputHelper.GetRemotePlayerBody(id);
             if (avatar == null) continue;
 
             float distSq = ((Vector2)avatar.transform.position - origin).sqrMagnitude;
@@ -402,7 +412,7 @@ internal sealed class CrossSilkController : IDisposable
         if (playing && session.Joined && !session.Suspended && session.PeerId is { } ownPeer &&
             IsSuppressedByWeb?.Invoke(localId, ownPeer) != true)
         {
-            var partner = room.GetRemotePlayerAvatar(ownPeer);
+            var partner = CoopInputHelper.GetRemotePlayerBody(ownPeer);
             if (partner != null)
             {
                 uint token = session.Signal.CanonicalLinkToken;
@@ -424,8 +434,8 @@ internal sealed class CrossSilkController : IDisposable
             if (!network.TryGetPeerState(idB, now, out var stateB, CrossSilkSessionState.LeaseSeconds)) continue;
             if (!sigA.MatchesRemoteLive(idA, idB, stateB.Pulse.CrossSilk)) continue;
 
-            var avA = room.GetRemotePlayerAvatar(idA);
-            var avB = room.GetRemotePlayerAvatar(idB);
+            var avA = CoopInputHelper.GetRemotePlayerBody(idA);
+            var avB = CoopInputHelper.GetRemotePlayerBody(idB);
             if (avA == null || avB == null) continue;
 
             uint linkToken = sigA.CanonicalLinkToken;
@@ -494,6 +504,7 @@ internal sealed class CrossSilkController : IDisposable
             var hit = CreateSilkHit(hero, enemy, 5, a.x);
             bool struck = combat.TryApplyCoopDamage(enemy, hit, contributorId, out int applied);
             if (!struck) continue;
+            log($"[coop-actions] cross-silk.hit enemy={enemy.name} damage={applied} hp={enemy.hp} link={linkToken}");
 
             if (isLocalLink) ownVisual.CrossFlash(hitPoint);
             else if (observedVisuals.TryGetValue(linkToken, out var obs)) obs.CrossFlash(hitPoint);
@@ -512,7 +523,12 @@ internal sealed class CrossSilkController : IDisposable
         for (int i = 0; i < traps.Count; i++)
             if (traps[i].Victim == enemy) return;
 
-        if (!SilkFlyerPrisoner.TryFindLanding(enemy, out var landing)) return;
+        if (!SilkFlyerPrisoner.TryFindLanding(enemy, out var landing, out string rejectReason))
+        {
+            if (CoopTestProbe.IsIsolatedRoomTest)
+                log($"[coop-actions] silk-snare.skip enemy={enemy.name} reason={rejectReason}");
+            return;
+        }
         float now = Time.time;
         if (!sweepLedger.CanCapture(linkToken, instId, now)) return;
 
@@ -549,7 +565,12 @@ internal sealed class CrossSilkController : IDisposable
         if (hero == null || __0.AttackType != AttackTypes.Nail || !__0.IsHeroDamage) return;
         bool downward = Mathf.Abs(Mathf.DeltaAngle(__0.Direction, 270f)) < 45f ||
             hero.cState.downAttacking || hero.cState.downSpiking;
-        if (!downward) return;
+        if (!downward)
+        {
+            if (CoopTestProbe.IsIsolatedRoomTest && self.traps.Count > 0)
+                self.log($"[coop-actions] silk-snare.pogo-miss enemy={__instance.name} reason=not-down dir={__0.Direction:F0} downAtk={hero.cState.downAttacking} downSpk={hero.cState.downSpiking}");
+            return;
+        }
 
         var primary = SilkConnectApi.Combat?.ResolvePrimaryEnemy(__instance.GetComponent<Collider2D>()) ?? __instance;
         self.TryTriggerPogoPlunge(primary);
@@ -571,7 +592,12 @@ internal sealed class CrossSilkController : IDisposable
         }
         if (match == null) return;
         float age = match.Age;
-        if (!match.Fall.CanStrike(age, remote: !match.IsAuthorityOwned)) return;
+        if (!match.Fall.CanStrike(age, remote: !match.IsAuthorityOwned))
+        {
+            if (CoopTestProbe.IsIsolatedRoomTest)
+                log($"[coop-actions] silk-snare.pogo-miss enemy={enemy.name} reason=window age={age:F3} touchdown={match.Fall.Touchdown:F3} plunging={match.Fall.Plunging} landed={match.Fall.Landed}");
+            return;
+        }
 
         silkBounceUntil = Time.time + 0.16f;
         float clampedAge = Mathf.Clamp(age, 0f, SilkSnareRules.Windup);
@@ -621,7 +647,7 @@ internal sealed class CrossSilkController : IDisposable
         for (int i = traps.Count - 1; i >= 0; i--)
         {
             var trap = traps[i];
-            if (enabled && trap.Step())
+            if (enabled && trap.Step((releasedTrap, reason) => log($"[coop-actions] silk-snare.release id={releasedTrap.SnareId} enemy={releasedTrap.EnemyName} reason={reason}")))
             {
                 if (trap.IsAuthorityOwned && !trap.Released && trap.Fall.Land(trap.Age))
                     ApplySnareLanding(trap, hero);
@@ -670,34 +696,38 @@ internal sealed class CrossSilkController : IDisposable
         if (trap.Victim != null && combat.IsLocalAuthority(trap.Victim))
             combat.TryApplyCoopDamage(trap.Victim, CreateSilkHit(hero, trap.Victim, damage, foot.x), contributor, out _);
 
-        if (span.x + span.y <= 0f) return;
-
-        var filter = new ContactFilter2D { useTriggers = true };
-        filter.SetLayerMask(1 << (int)PhysLayers.ENEMIES);
-        var centre = foot + new Vector2((span.y - span.x) * 0.5f, 0.7f);
-        overlapEnemies.Clear();
-        Physics2D.OverlapBox(centre, new Vector2(span.x + span.y, 1.5f), 0f, filter, overlapEnemies);
-
-        waveTargets.Clear();
-        for (int i = 0; i < overlapEnemies.Count; i++)
+        int waveHitCount = 0;
+        if (span.x + span.y > 0f)
         {
-            var enemy = combat.ResolvePrimaryEnemy(overlapEnemies[i]);
-            if (enemy == null || enemy == trap.Victim || !combat.IsLocalAuthority(enemy) || combat.IsBossEnemy(enemy))
-                continue;
-            bool alreadySnared = false;
-            for (int t = 0; t < traps.Count; t++)
-                if (traps[t].Victim == enemy) { alreadySnared = true; break; }
-            if (!alreadySnared) waveTargets.Add(enemy);
-        }
-        overlapEnemies.Clear();
+            var filter = new ContactFilter2D { useTriggers = true };
+            filter.SetLayerMask(1 << (int)PhysLayers.ENEMIES);
+            var centre = foot + new Vector2((span.y - span.x) * 0.5f, 0.7f);
+            overlapEnemies.Clear();
+            Physics2D.OverlapBox(centre, new Vector2(span.x + span.y, 1.5f), 0f, filter, overlapEnemies);
 
-        int waveDamage = SilkSnareRules.ShockwaveDamage(depth, plunge);
-        foreach (var target in waveTargets)
-        {
-            if (target != null && target.isActiveAndEnabled)
-                combat.TryApplyCoopDamage(target, CreateSilkHit(hero, target, waveDamage, foot.x), contributor, out _);
+            waveTargets.Clear();
+            for (int i = 0; i < overlapEnemies.Count; i++)
+            {
+                var enemy = combat.ResolvePrimaryEnemy(overlapEnemies[i]);
+                if (enemy == null || enemy == trap.Victim || !combat.IsLocalAuthority(enemy) || combat.IsBossEnemy(enemy))
+                    continue;
+                bool alreadySnared = false;
+                for (int t = 0; t < traps.Count; t++)
+                    if (traps[t].Victim == enemy) { alreadySnared = true; break; }
+                if (!alreadySnared) waveTargets.Add(enemy);
+            }
+            overlapEnemies.Clear();
+
+            int waveDamage = SilkSnareRules.ShockwaveDamage(depth, plunge);
+            foreach (var target in waveTargets)
+            {
+                if (target != null && target.isActiveAndEnabled &&
+                    combat.TryApplyCoopDamage(target, CreateSilkHit(hero, target, waveDamage, foot.x), contributor, out _))
+                    waveHitCount++;
+            }
+            waveTargets.Clear();
         }
-        waveTargets.Clear();
+        log($"[coop-actions] silk-snare.impact id={trap.SnareId} enemy={trap.EnemyName} plunge={plunge} depth={depth:F2} dmg={damage} hp={(trap.Victim != null ? trap.Victim.hp : -1)} wave={waveHitCount}");
     }
 
     private Vector2 ShowSilkImpact(Vector2 foot, float depth, bool plunge)
@@ -783,6 +813,7 @@ internal sealed class CrossSilkController : IDisposable
                         network.SendSilkSnare(new CoopSilkSnareMessage(
                             SilkSnareAction.Plunge, 0, t.SnareId, t.LinkToken,
                             0, 0, 0, 0, 0, 0, 0, t.Fall.Depth, at, true, t.EnemyPath));
+                        log($"[coop-actions] silk-snare.plunge id={t.SnareId} at={at:F2} remote=True");
                     }
                     break;
                 }

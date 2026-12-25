@@ -38,6 +38,10 @@ internal sealed class CoopActionsCoordinator : IDisposable
     internal bool LocalCarryReady => tetherCarry.LocalCarryReady;
     internal bool LocalAidCasting => aid.IsCastingAid;
     internal bool LocalCanBeAided => aid.LocalCanBeAided;
+    internal bool LocalCrossSilkJoined => crossSilk.IsJoined;
+    internal int LocalActiveSnareCount => crossSilk.ActiveSnareCount;
+    internal bool LocalGuardActive => guardParry.HasActiveGuard;
+    internal bool LocalGuardLinked => guardParry.ActiveGuardLinked;
 
     internal CoopActionsCoordinator(CoopActionsNetwork network, CoopActionsSettings settings, Action<string> log)
     {
@@ -103,9 +107,14 @@ internal sealed class CoopActionsCoordinator : IDisposable
         }
 
         aid.Tick(hero, peers, rules.CoopAid, now);
-        tetherCarry.Tick(hero, peers, rules.CoopTether, rules.CoopCarry, bounce.IsBracing, now);
+        bool crossSilkWasActive = crossSilk.IsActiveOrOffering;
+        if (crossSilkWasActive)
+            crossSilk.Tick(hero, peers, rules.CoopCrossSilk, tetherCarry.IsBusy, now);
+        tetherCarry.Tick(hero, peers, rules.CoopTether, rules.CoopCarry,
+            bounce.IsBracing || crossSilkWasActive || crossSilk.IsActiveOrOffering, now);
         bounce.Tick(hero, peers, rules.CoopBounce, tetherCarry.IsBusy, now);
-        crossSilk.Tick(hero, peers, rules.CoopCrossSilk, tetherCarry.IsBusy, now);
+        if (!crossSilkWasActive)
+            crossSilk.Tick(hero, peers, rules.CoopCrossSilk, tetherCarry.IsBusy, now);
         guardParry.Tick(hero, peers, rules.CoopGuard, now);
         twinCocoon.Tick(hero, rules.CoopSilkCombos, now);
         silkCombo.Tick(hero, peers, rules.CoopSilkCombos, rules.CoopCrossSilk, now);

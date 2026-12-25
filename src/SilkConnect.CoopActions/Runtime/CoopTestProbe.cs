@@ -301,6 +301,8 @@ internal static class CoopTestProbe
             $"rules=0x{(ushort)(network?.EffectiveRules.Flags ?? 0):X4} key={settings?.ResolvedKeyboardKey} " +
             $"brace={coordinator?.LocalBraceStance} tether={coordinator?.LocalTetherMode} carry={coordinator?.LocalCarryMode} " +
             $"carryReady={coordinator?.LocalCarryReady} aidCast={coordinator?.LocalAidCasting} canBeAided={coordinator?.LocalCanBeAided} " +
+            $"crossSilk={coordinator?.LocalCrossSilkJoined} snares={coordinator?.LocalActiveSnareCount ?? 0} " +
+            $"guard={coordinator?.LocalGuardActive} guardLinked={coordinator?.LocalGuardLinked} " +
             $"canInput={(hero != null && hero.CanInput())} canNeedolin={canNeedolin} forceRePress={forceRePress} perf={isPerf} fsms=[{fsmSummary}] " +
             $"hp={(pd?.health ?? -1)}/{(pd?.CurrentMaxHealth ?? -1)} silk={(pd?.silk ?? -1)} " +
             $"peerVitals=[{vitalsBuilder}]");

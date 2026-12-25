@@ -1073,6 +1073,7 @@ internal sealed partial class SilkComboController : IDisposable
             ToNum(EnemySceneHelper.SilkHand(first)), ToNum(EnemySceneHelper.SilkHand(second)),
             default, default, web.Radius, web.Duration);
         BroadcastCombo(live, null);
+        log($"[coop-actions] combo.begin form=Web token={live.Token} peers=({live.FirstPeer},{live.SecondPeer}) linked=True");
     }
 
     private void StopReplacedWebs(ComboShowData incoming)

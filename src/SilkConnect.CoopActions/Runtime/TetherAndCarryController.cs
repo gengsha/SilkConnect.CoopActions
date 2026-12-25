@@ -74,6 +74,8 @@ internal sealed class TetherAndCarryController
         }
 
         LocalCanSharpDart = FindDartSilkAction(hero) != null;
+        if (bracing && CoopInputHelper.IsCoopHeld(settings))
+            waitForCoopRelease = true;
         TickTether(hero, peers, tetherEnabled, carryEnabled, now);
         TickCarry(hero, peers, carryEnabled, bracing, now);
         DrawVisuals(hero, tetherEnabled, carryEnabled);
