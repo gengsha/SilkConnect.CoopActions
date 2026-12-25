@@ -194,6 +194,9 @@ internal sealed partial class SilkComboController : IDisposable
         }
     }
 
+    internal int ActiveComboCount => effects.Count;
+    internal bool HasHeldStitchStance => heldStanceClip != null;
+
     internal bool HasActiveWeb(ushort a, ushort b)
     {
         for (int i = 0; i < effects.Count; i++)

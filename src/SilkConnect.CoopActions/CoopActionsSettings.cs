@@ -176,6 +176,20 @@ internal sealed class CoopActionsSettings
     internal CoopKeyPreset LocalKeyPreset => CoopKeyPresets.Normalize((int)coopKeyPreset.Value);
     internal bool LocalGamepadLeftStick => gamepadLeftStick.Value;
 
+    internal void SetLocalKeyPreset(CoopKeyPreset preset)
+    {
+        coopKeyPreset.Value = CoopKeyPresets.Normalize((int)preset);
+        config.Save();
+        NotifyChanged();
+    }
+
+    internal void SetLocalGamepadLeftStick(bool enabled)
+    {
+        gamepadLeftStick.Value = enabled;
+        config.Save();
+        NotifyChanged();
+    }
+
     internal KeyCode ResolvedKeyboardKey => LocalKeyPreset switch
     {
         CoopKeyPreset.G => KeyCode.G,

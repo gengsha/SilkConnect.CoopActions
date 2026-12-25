@@ -6,6 +6,7 @@
 using System;
 using System.Collections.Generic;
 using SilkConnect.Api;
+using SilkConnect.CoopActions.Runtime;
 using UnityEngine;
 
 namespace SilkConnect.CoopActions;
@@ -30,6 +31,9 @@ internal sealed class CoopActionsNetwork : IDisposable
     private readonly List<ushort> stalePeerIds = new(8);
     private readonly PerfectParryMatcher serverParryMatcher = new();
     private readonly TwinCocoonHostCoordinator serverTwinCoordinator = new();
+    private readonly Queue<(float DeliverAt, ushort SenderId, byte[] Payload)> delayedServerPayloads = new();
+    private readonly Queue<(float DeliverAt, byte[] Payload)> delayedClientPayloads = new();
+    private readonly System.Random simLatencyRng = new(20261225);
 
     private Func<ushort, ushort, bool>? serverPairCanParry;
     private Func<ushort, ushort, bool>? serverPairCanTwin;
@@ -38,12 +42,56 @@ internal sealed class CoopActionsNetwork : IDisposable
     private bool attached;
     private bool wasConnected;
     private CoopSessionCapabilityState lastLoggedState = CoopSessionCapabilityState.Offline;
+    private int simOneWayDelayMs;
+    private int simJitterMs;
+    private float lastServerDeliverAt;
+    private float lastClientDeliverAt;
 
     internal CoopSessionCapabilityState ClientState => clientState.State;
     internal CoopActionHostRules EffectiveRules => clientState.EffectiveRules;
     internal int ReadyPeerCount => clientState.ReadyPeerCount;
     internal bool IsActive => clientState.State == CoopSessionCapabilityState.Active && clientState.EffectiveRules.MasterEnabled;
     internal bool IsServerRunning => transport?.IsServerRunning == true;
+    internal int SimulatedOneWayDelayMs => simOneWayDelayMs;
+    internal int SimulatedJitterMs => simJitterMs;
+
+    internal void SetSimulatedLatency(int oneWayMs, int jitterMs)
+    {
+        if (!CoopTestProbe.IsIsolatedRoomTest) return;
+        simOneWayDelayMs = Math.Clamp(oneWayMs, 0, 500);
+        simJitterMs = Math.Clamp(jitterMs, 0, Math.Min(150, simOneWayDelayMs));
+        if (simOneWayDelayMs == 0)
+        {
+            DrainSimulatedPayloads(forceAll: true);
+            lastServerDeliverAt = 0f;
+            lastClientDeliverAt = 0f;
+        }
+    }
+
+    private float NextDeliveryTime(ref float lastDeliverAt)
+    {
+        int offset = simJitterMs > 0 ? simLatencyRng.Next(-simJitterMs, simJitterMs + 1) : 0;
+        float delaySec = Math.Max(0, simOneWayDelayMs + offset) / 1000f;
+        float target = Time.unscaledTime + delaySec;
+        if (target < lastDeliverAt) target = lastDeliverAt;
+        lastDeliverAt = target;
+        return target;
+    }
+
+    private void DrainSimulatedPayloads(bool forceAll)
+    {
+        float now = Time.unscaledTime;
+        while (delayedServerPayloads.Count > 0 && (forceAll || delayedServerPayloads.Peek().DeliverAt <= now))
+        {
+            var item = delayedServerPayloads.Dequeue();
+            DispatchServerPayload(item.SenderId, item.Payload);
+        }
+        while (delayedClientPayloads.Count > 0 && (forceAll || delayedClientPayloads.Peek().DeliverAt <= now))
+        {
+            var item = delayedClientPayloads.Dequeue();
+            DispatchClientPayload(item.Payload);
+        }
+    }
 
     internal event Action<CoopBounceImpactMessage>? BounceImpactReceived;
     internal event Action<CoopAidRequestMessage>? AidRequestReceived;
@@ -106,6 +154,9 @@ internal sealed class CoopActionsNetwork : IDisposable
     {
         if (!attached || room == null || transport == null) return;
 
+        if (delayedServerPayloads.Count > 0 || delayedClientPayloads.Count > 0)
+            DrainSimulatedPayloads(forceAll: false);
+
         bool connected = room.IsConnected;
         if (connected != wasConnected) OnConnectionChanged(connected);
 
@@ -153,6 +204,10 @@ internal sealed class CoopActionsNetwork : IDisposable
     internal void ResetPeerStates()
     {
         peerStates.Clear();
+        delayedServerPayloads.Clear();
+        delayedClientPayloads.Clear();
+        lastServerDeliverAt = 0f;
+        lastClientDeliverAt = 0f;
         SessionReset?.Invoke();
     }
 
@@ -397,6 +452,19 @@ internal sealed class CoopActionsNetwork : IDisposable
     private void OnServerPayload(ushort senderId, byte[] payload)
     {
         if (transport == null || !transport.IsServerRunning || payload == null || payload.Length == 0) return;
+        if (simOneWayDelayMs > 0 && CoopTestProbe.IsIsolatedRoomTest)
+        {
+            var copy = new byte[payload.Length];
+            Buffer.BlockCopy(payload, 0, copy, 0, payload.Length);
+            delayedServerPayloads.Enqueue((NextDeliveryTime(ref lastServerDeliverAt), senderId, copy));
+            return;
+        }
+        DispatchServerPayload(senderId, payload);
+    }
+
+    private void DispatchServerPayload(ushort senderId, byte[] payload)
+    {
+        if (transport == null || !transport.IsServerRunning || payload == null || payload.Length == 0) return;
         var kind = (CoopWireMessageKind)payload[0];
 
         if (kind == CoopWireMessageKind.ClientHello)
@@ -556,6 +624,19 @@ internal sealed class CoopActionsNetwork : IDisposable
     private void OnClientPayload(byte[] payload)
     {
         if (payload == null || payload.Length == 0) return;
+        if (simOneWayDelayMs > 0 && CoopTestProbe.IsIsolatedRoomTest)
+        {
+            var copy = new byte[payload.Length];
+            Buffer.BlockCopy(payload, 0, copy, 0, payload.Length);
+            delayedClientPayloads.Enqueue((NextDeliveryTime(ref lastClientDeliverAt), copy));
+            return;
+        }
+        DispatchClientPayload(payload);
+    }
+
+    private void DispatchClientPayload(byte[] payload)
+    {
+        if (payload == null || payload.Length == 0) return;
         var kind = (CoopWireMessageKind)payload[0];
 
         if (kind == CoopWireMessageKind.HostStateSnapshot)
@@ -695,6 +776,10 @@ internal sealed class CoopActionsNetwork : IDisposable
         if (!attached) return;
         attached = false;
         peerStates.Clear();
+        delayedServerPayloads.Clear();
+        delayedClientPayloads.Clear();
+        simOneWayDelayMs = 0;
+        simJitterMs = 0;
         if (transport != null)
         {
             transport.UnregisterClientHandler(CoopActionsMetadata.ExtensionChannelId);

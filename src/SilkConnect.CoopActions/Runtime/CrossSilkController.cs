@@ -838,6 +838,7 @@ internal sealed class CrossSilkController : IDisposable
                     if (traps[i].SnareId != msg.SnareId) continue;
                     traps[i].Clear();
                     traps.RemoveAt(i);
+                    log($"[coop-actions] silk-snare.cut id={msg.SnareId}");
                     break;
                 }
                 break;
@@ -885,7 +886,21 @@ internal sealed class CrossSilkController : IDisposable
         session.Clear();
         contactsByLink.Clear();
         sweepLedger.Clear();
-        for (int i = 0; i < traps.Count; i++) traps[i].Clear();
+        for (int i = 0; i < traps.Count; i++)
+        {
+            var trap = traps[i];
+            if (trap.IsAuthorityOwned && !trap.Released)
+            {
+                if (network.IsActive && !trap.Fall.Landed)
+                {
+                    network.SendSilkSnare(new CoopSilkSnareMessage(
+                        SilkSnareAction.Cut, 0, trap.SnareId, trap.LinkToken,
+                        0, 0, 0, 0, 0, 0, 0, trap.Fall.Depth, 0f, false, trap.EnemyPath));
+                }
+                log($"[coop-actions] silk-snare.release id={trap.SnareId} enemy={trap.EnemyName} reason=clear");
+            }
+            trap.Clear();
+        }
         traps.Clear();
         snareImmunityByInstance.Clear();
         for (int i = 0; i < impacts.Count; i++) impacts[i].Clear();

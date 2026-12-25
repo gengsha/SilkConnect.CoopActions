@@ -42,6 +42,8 @@ internal sealed class CoopActionsCoordinator : IDisposable
     internal int LocalActiveSnareCount => crossSilk.ActiveSnareCount;
     internal bool LocalGuardActive => guardParry.HasActiveGuard;
     internal bool LocalGuardLinked => guardParry.ActiveGuardLinked;
+    internal int LocalActiveComboCount => silkCombo.ActiveComboCount;
+    internal bool LocalHeldStitchStance => silkCombo.HasHeldStitchStance;
 
     internal CoopActionsCoordinator(CoopActionsNetwork network, CoopActionsSettings settings, Action<string> log)
     {

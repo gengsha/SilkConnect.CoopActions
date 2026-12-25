@@ -14,14 +14,18 @@
 param(
     [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '0.1.0',
     [ValidateSet('test', 'rc', 'release')][string]$Channel = 'release',
-    [string]$SilkConnectRepo = (Join-Path $PSScriptRoot '..\..\SilkConnect'),
+    [string]$SilkConnectRepo = '',
     [switch]$UsePrebuilt,
     [switch]$Overwrite
 )
 
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
+if ([string]::IsNullOrWhiteSpace($SilkConnectRepo)) {
+    $SilkConnectRepo = Join-Path $PSScriptRoot '..\..\SilkConnect'
+}
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $silkRepo = (Resolve-Path -LiteralPath $SilkConnectRepo).Path
 
@@ -137,7 +141,7 @@ SilkConnect.CoopActions $displayVersion 安装与玩法来源声明
 2. 将本压缩包中的 BepInEx\plugins\SilkConnect.CoopActions.dll 复制到：
    <游戏目录>\BepInEx\plugins\SilkConnect.CoopActions.dll
 3. 启动游戏后按 F8 打开 SilkConnect 设置 -> 进入「合作玩法拓展包」子页，即可调整本机合作键
-   （默认键盘 G / 手柄左摇杆 L3）与房主联机规则（开房后同步并锁定）。
+   （默认键盘 G / 手柄左摇杆 L3）与房主联机规则（开房后房主修改会实时同步到全体成员）。
 4. 卸载时直接删除 BepInEx\plugins\SilkConnect.CoopActions.dll 即可，不会影响 SilkConnect 主包或个人存档。
 
 [包含内容]

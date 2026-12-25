@@ -18,7 +18,7 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$SilkConnectRepo = (Join-Path $PSScriptRoot '..\..\SilkConnect'),
+    [string]$SilkConnectRepo = '',
     [string]$HostProfile = 'Host',
     [string]$GuestProfile = 'Guest',
     [ValidateRange(1024, 65535)][int]$Port = 27295,
@@ -28,6 +28,9 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($SilkConnectRepo)) {
+    $SilkConnectRepo = Join-Path $PSScriptRoot '..\..\SilkConnect'
+}
 $expRepo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $silkRepo = (Resolve-Path -LiteralPath $SilkConnectRepo).Path
 $start = Join-Path $silkRepo 'scripts\Start-Debug.ps1'

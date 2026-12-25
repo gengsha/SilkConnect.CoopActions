@@ -12,6 +12,8 @@ using System.Text.RegularExpressions;
 using BepInEx;
 using SilkConnect.Api;
 using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.InputSystem.LowLevel;
 
 namespace SilkConnect.CoopActions.Runtime;
 
@@ -35,6 +37,13 @@ internal static class CoopTestProbe
     private static KeyCode activeKey = KeyCode.None;
     private static float activeReleaseAt;
     private static int justPressedFrame = -1;
+
+    private static Gamepad? virtualGamepad;
+    private static bool pendingL3;
+    private static float pendingL3PressAt;
+    private static float pendingL3ReleaseAt;
+    private static bool activeL3;
+    private static float activeL3ReleaseAt;
 
     internal static bool IsIsolatedRoomTest => enabled;
 
@@ -82,6 +91,23 @@ internal static class CoopTestProbe
             pendingReleaseAt = 0f;
         }
 
+        if (activeL3 && now >= activeL3ReleaseAt)
+        {
+            activeL3 = false;
+            activeL3ReleaseAt = 0f;
+            PushVirtualGamepadL3(pressed: false);
+        }
+
+        if (pendingL3 && now >= pendingL3PressAt)
+        {
+            pendingL3 = false;
+            activeL3 = true;
+            activeL3ReleaseAt = pendingL3ReleaseAt;
+            pendingL3PressAt = 0f;
+            pendingL3ReleaseAt = 0f;
+            PushVirtualGamepadL3(pressed: true);
+        }
+
         PollCommandFile(now, frame);
     }
 
@@ -96,6 +122,8 @@ internal static class CoopTestProbe
         if (!enabled) return;
         TryDeleteFile(commandPath);
         ResetVirtualKeys();
+        RemoveVirtualGamepad();
+        network?.SetSimulatedLatency(0, 0);
         enabled = false;
         network = null;
         settings = null;
@@ -136,6 +164,15 @@ internal static class CoopTestProbe
         {
             case "key":
                 HandleKeyCommand(parts, now, frame);
+                break;
+            case "gamepad":
+                HandleGamepadCommand(parts, now);
+                break;
+            case "local":
+                HandleLocalCommand(parts);
+                break;
+            case "netdelay":
+                HandleNetDelayCommand(parts);
                 break;
             case "rules":
                 HandleRulesCommand(parts);
@@ -295,14 +332,17 @@ internal static class CoopTestProbe
         bool isPerf = false;
         try { isPerf = HeroPerformanceRegion.IsPerforming; } catch { }
 
+        bool bodyHidden = hero != null && hero.TryGetComponent<MeshRenderer>(out var heroMr) && heroMr.forceRenderingOff;
         string tagPart = string.IsNullOrEmpty(tag) ? "" : $" tag={tag}";
         log?.Invoke(
             $"[coop-actions] probe.state{tagPart} state={network?.ClientState} active={network?.IsActive} " +
             $"rules=0x{(ushort)(network?.EffectiveRules.Flags ?? 0):X4} key={settings?.ResolvedKeyboardKey} " +
+            $"l3={settings?.LocalGamepadLeftStick} netDelayMs={network?.SimulatedOneWayDelayMs ?? 0} " +
             $"brace={coordinator?.LocalBraceStance} tether={coordinator?.LocalTetherMode} carry={coordinator?.LocalCarryMode} " +
             $"carryReady={coordinator?.LocalCarryReady} aidCast={coordinator?.LocalAidCasting} canBeAided={coordinator?.LocalCanBeAided} " +
             $"crossSilk={coordinator?.LocalCrossSilkJoined} snares={coordinator?.LocalActiveSnareCount ?? 0} " +
             $"guard={coordinator?.LocalGuardActive} guardLinked={coordinator?.LocalGuardLinked} " +
+            $"combos={coordinator?.LocalActiveComboCount ?? 0} heldStitch={coordinator?.LocalHeldStitchStance} bodyHidden={bodyHidden} " +
             $"canInput={(hero != null && hero.CanInput())} canNeedolin={canNeedolin} forceRePress={forceRePress} perf={isPerf} fsms=[{fsmSummary}] " +
             $"hp={(pd?.health ?? -1)}/{(pd?.CurrentMaxHealth ?? -1)} silk={(pd?.silk ?? -1)} " +
             $"peerVitals=[{vitalsBuilder}]");
@@ -313,6 +353,140 @@ internal static class CoopTestProbe
         if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
             return ushort.TryParse(text.Substring(2), NumberStyles.HexNumber, CultureInfo.InvariantCulture, out mask);
         return ushort.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out mask);
+    }
+
+    private static void HandleGamepadCommand(string[] parts, float now)
+    {
+        if (parts.Length >= 2 && string.Equals(parts[1], "release", StringComparison.OrdinalIgnoreCase))
+        {
+            pendingL3 = false;
+            activeL3 = false;
+            activeL3ReleaseAt = 0f;
+            PushVirtualGamepadL3(pressed: false);
+            log?.Invoke("[coop-actions] probe.gamepad action=release");
+            return;
+        }
+        if (parts.Length >= 2 && string.Equals(parts[1], "remove", StringComparison.OrdinalIgnoreCase))
+        {
+            RemoveVirtualGamepad();
+            log?.Invoke("[coop-actions] probe.gamepad action=remove");
+            return;
+        }
+        if (parts.Length < 4 || !string.Equals(parts[1], "l3", StringComparison.OrdinalIgnoreCase))
+        {
+            log?.Invoke("[coop-actions] probe.gamepad error=badArgs");
+            return;
+        }
+        string mode = parts[2].ToLowerInvariant();
+        if (mode is not ("hold" or "tap"))
+        {
+            log?.Invoke($"[coop-actions] probe.gamepad error=badMode raw={parts[2]}");
+            return;
+        }
+        if (!int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int durationMs) ||
+            durationMs is < 16 or > 15000)
+        {
+            log?.Invoke($"[coop-actions] probe.gamepad error=badDuration raw={parts[3]}");
+            return;
+        }
+        int delayMs = 0;
+        if (parts.Length >= 5 &&
+            (!int.TryParse(parts[4], NumberStyles.Integer, CultureInfo.InvariantCulture, out delayMs) ||
+             delayMs is < 0 or > 10000))
+        {
+            log?.Invoke($"[coop-actions] probe.gamepad error=badDelay raw={parts[4]}");
+            return;
+        }
+
+        EnsureVirtualGamepad();
+        float durSec = durationMs / 1000f;
+        if (delayMs == 0)
+        {
+            pendingL3 = false;
+            activeL3 = true;
+            activeL3ReleaseAt = now + durSec;
+            PushVirtualGamepadL3(pressed: true);
+        }
+        else
+        {
+            pendingL3 = true;
+            pendingL3PressAt = now + (delayMs / 1000f);
+            pendingL3ReleaseAt = pendingL3PressAt + durSec;
+        }
+        log?.Invoke($"[coop-actions] probe.gamepad button=L3 mode={mode} ms={durationMs} delayMs={delayMs} current={(Gamepad.current != null)}");
+    }
+
+    private static void EnsureVirtualGamepad()
+    {
+        if (virtualGamepad != null && virtualGamepad.added) return;
+        virtualGamepad = InputSystem.AddDevice<Gamepad>("CoopActionsTestGamepad");
+        virtualGamepad.MakeCurrent();
+    }
+
+    private static void PushVirtualGamepadL3(bool pressed)
+    {
+        if (virtualGamepad == null || !virtualGamepad.added) return;
+        virtualGamepad.MakeCurrent();
+        var state = new GamepadState { buttons = pressed ? (1u << (int)GamepadButton.LeftStick) : 0u };
+        InputSystem.QueueStateEvent(virtualGamepad, state);
+    }
+
+    private static void RemoveVirtualGamepad()
+    {
+        pendingL3 = false;
+        activeL3 = false;
+        activeL3ReleaseAt = 0f;
+        if (virtualGamepad != null)
+        {
+            try
+            {
+                if (virtualGamepad.added)
+                {
+                    InputSystem.QueueStateEvent(virtualGamepad, new GamepadState { buttons = 0u });
+                    InputSystem.RemoveDevice(virtualGamepad);
+                }
+            }
+            catch { }
+            virtualGamepad = null;
+        }
+    }
+
+    private static void HandleLocalCommand(string[] parts)
+    {
+        if (settings == null || parts.Length < 3)
+        {
+            log?.Invoke("[coop-actions] probe.local error=badArgs");
+            return;
+        }
+        string sub = parts[1].ToLowerInvariant();
+        if (sub == "key" && Enum.TryParse<CoopKeyPreset>(parts[2], ignoreCase: true, out var preset))
+        {
+            settings.SetLocalKeyPreset(preset);
+            log?.Invoke($"[coop-actions] probe.local key={settings.ResolvedKeyboardKey} l3={settings.LocalGamepadLeftStick}");
+            return;
+        }
+        if (sub == "l3" && bool.TryParse(parts[2], out bool l3Enabled))
+        {
+            settings.SetLocalGamepadLeftStick(l3Enabled);
+            log?.Invoke($"[coop-actions] probe.local key={settings.ResolvedKeyboardKey} l3={settings.LocalGamepadLeftStick}");
+            return;
+        }
+        log?.Invoke($"[coop-actions] probe.local error=badArg sub={parts[1]} val={parts[2]}");
+    }
+
+    private static void HandleNetDelayCommand(string[] parts)
+    {
+        if (network == null || parts.Length < 2 ||
+            !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int oneWayMs))
+        {
+            log?.Invoke("[coop-actions] probe.netdelay error=badArgs");
+            return;
+        }
+        int jitterMs = 0;
+        if (parts.Length >= 3)
+            int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out jitterMs);
+        network.SetSimulatedLatency(oneWayMs, jitterMs);
+        log?.Invoke($"[coop-actions] probe.netdelay oneWayMs={network.SimulatedOneWayDelayMs} jitterMs={network.SimulatedJitterMs}");
     }
 
     private static void ResetVirtualKeys()

@@ -303,7 +303,7 @@ internal sealed class TetherAndCarryController
             if (network.TryGetPeerState(id, now, out var state) &&
                 (!state.Pulse.Tether.IsIdle || !state.Pulse.Carry.IsIdle))
                 continue;
-            var avatar = room.GetRemotePlayerAvatar(id);
+            var avatar = CoopInputHelper.GetRemotePlayerBody(id);
             if (avatar == null) continue;
             var rb = CoopInputHelper.GetHeroBody(hero);
             Vector2 heroPos = rb != null ? rb.position : (Vector2)hero.transform.position;
@@ -323,7 +323,7 @@ internal sealed class TetherAndCarryController
             ushort id = peers[i].PlayerId;
             if (!network.TryGetPeerState(id, now, out var state)) continue;
             if (state.Pulse.Tether.Mode != TetherMode.Offer || state.Pulse.Tether.PartnerId != localId) continue;
-            var avatar = room.GetRemotePlayerAvatar(id);
+            var avatar = CoopInputHelper.GetRemotePlayerBody(id);
             if (avatar == null) continue;
             Vector2 delta = (Vector2)(avatar.transform.position - hero.transform.position);
             selector.Consider(id, delta.x, delta.y, hero.cState.facingRight);
